@@ -33,6 +33,11 @@
 <div id="liveBanner" class="banner live" hidden>
   ● <strong>LIVE MODE</strong> — data is streaming from the CoinMarketCap API (prices refresh every 15s).
 </div>
+<div id="keylessBanner" class="banner keyless" hidden>
+  ● <strong>LIVE · KEYLESS</strong> — real CoinMarketCap data via the official keyless public API
+  (no key configured). Endpoints that require a key fall back to clearly-labelled sample data.
+  Set <code>CMC_API_KEY</code> for full live mode. See README.
+</div>
 
 <main>
   <!-- ============ MARKET OVERVIEW ============ -->
@@ -85,21 +90,50 @@
       </div>
     </div>
     <p class="muted small">Spike score = (Volume 24h ÷ Market Cap × 100) boosted by 24h volume growth.
-      High turnover + rising volume = whales / momentum moving in. See README for the exact formula.</p>
+      High turnover + rising volume = whales / momentum moving in. Momentum (0–100) = percentile rank
+      of 1h/24h/7d moves + volume change inside this fetch (50 = median coin). See README for the exact formulas.</p>
     <div class="filters">
       <label>Search <input id="fSearch" type="text" placeholder="BTC, Solana…"></label>
       <label>Min 24h change % <input id="fMinChange" type="number" value="0" step="1"></label>
       <label>Min volume 24h (USD) <input id="fMinVolume" type="number" value="1000000" step="1000000"></label>
       <label>Min turnover % <input id="fMinTurnover" type="number" value="0" step="0.5"></label>
+      <label>Sort by <select id="fSort"><option value="spike">Spike score</option><option value="momentum">Momentum 0–100</option><option value="volume">Volume 24h</option></select></label>
       <button id="applyFilters" class="btn primary">Apply</button>
     </div>
     <div class="table-wrap">
       <table class="tbl" id="screenerTbl">
-        <thead><tr><th>#</th><th>Asset</th><th>Price</th><th>1h</th><th>24h</th><th>7d</th><th>Vol 24h</th><th>Vol Δ24h</th><th>Turnover</th><th>Spike score</th><th></th></tr></thead>
-        <tbody><tr><td colspan="11" class="muted">Loading…</td></tr></tbody>
+        <thead><tr><th>#</th><th>Asset</th><th>Price</th><th>1h</th><th>24h</th><th>7d</th><th>Vol 24h</th><th>Vol Δ24h</th><th>Turnover</th><th>Spike score</th><th>Momentum</th><th></th></tr></thead>
+        <tbody><tr><td colspan="12" class="muted">Loading…</td></tr></tbody>
       </table>
     </div>
     <p class="muted small" id="screenerCount"></p>
+  </section>
+
+  <!-- ============ WHALE FLOW + COMPARE ============ -->
+  <section class="grid-2">
+    <div class="panel" id="whalePanel">
+      <h2>🐋 Whale Flow <span class="muted small">biggest money moving (turnover ≥ 2%)</span></h2>
+      <p class="muted small">Top coins by absolute 24h volume among high-turnover coins — where the
+        big money is actually flowing, not just the biggest % movers.</p>
+      <table class="tbl" id="whaleTbl">
+        <thead><tr><th>Asset</th><th>Price</th><th>Vol 24h</th><th>Turnover</th><th>Momentum</th></tr></thead>
+        <tbody><tr><td colspan="5" class="muted">Loading…</td></tr></tbody>
+      </table>
+      <p class="muted small" id="whaleSrc"></p>
+    </div>
+
+    <div class="panel" id="comparePanel">
+      <h2>⚖️ Compare <span class="muted small">2–4 assets side by side</span></h2>
+      <div class="filters">
+        <input id="cmpSymbols" type="text" placeholder="BTC,ETH,SOL" maxlength="60">
+        <button id="cmpBtn" class="btn primary">Compare</button>
+      </div>
+      <table class="tbl" id="cmpTbl">
+        <thead><tr><th>Asset</th><th>Price</th><th>24h</th><th>7d</th><th>Vol 24h</th><th>Turnover</th><th>Momentum</th></tr></thead>
+        <tbody><tr><td colspan="7" class="muted">Enter 2–4 symbols (e.g. BTC,ETH,SOL) and press Compare.</td></tr></tbody>
+      </table>
+      <p class="muted small" id="cmpSrc"></p>
+    </div>
   </section>
 
   <!-- ============ NEW LISTINGS + WATCHLIST ============ -->
@@ -136,8 +170,14 @@
       (<code>/api/*</code>) — the API key never leaves the server. Endpoints in use:</p>
     <ul class="endpoints" id="endpointList"></ul>
     <p class="muted small" id="keyInfo">Plan / credit usage: loading…</p>
-    <p class="muted small">Full proof (code snippet + real response shape) is in
-      <code>docs/API_PROOF.md</code> and the README. Source: <a href="https://github.com/feriyansyahlubis/cmc-momentum-whale-radar" target="_blank" rel="noopener">github.com/feriyansyahlubis/cmc-momentum-whale-radar</a></p>
+    <h3>📡 Live call log <span class="muted small">every CMC request this server made (newest first)</span></h3>
+    <table class="tbl" id="usageTbl">
+      <thead><tr><th>Time</th><th>Endpoint</th><th>Mode</th><th>HTTP</th><th>Credits</th><th>ms</th></tr></thead>
+      <tbody><tr><td colspan="6" class="muted">No calls yet.</td></tr></tbody>
+    </table>
+    <p class="muted small">Full proof (code snippet + real response shapes + recorded keyless
+      responses) is in <code>docs/API_PROOF.md</code> and <code>docs/evidence/</code>.
+      Source: <a href="https://github.com/feriyansyahlubis/cmc-momentum-whale-radar" target="_blank" rel="noopener">github.com/feriyansyahlubis/cmc-momentum-whale-radar</a></p>
   </section>
 </main>
 

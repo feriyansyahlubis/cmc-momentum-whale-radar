@@ -18,20 +18,27 @@ prices update every 15 s since Nov 2026):
 | Feature | What you see |
 |---|---|
 | 🚀 **Top Gainers / 📉 Top Losers** | Top 10 movers of the last 24 h, live |
-| 🌊 **Volume-Spike Screener** | Coins ranked by a transparent spike score — high 24 h volume vs. market cap + volume growth. Filter by min 24 h change, min volume, min turnover, or search |
+| 🌊 **Volume-Spike Screener** | Coins ranked by a transparent spike score — high 24 h volume vs. market cap + volume growth — plus a **Momentum Score 0–100** (percentile rank of 1h/24h/7d moves + volume change). Filter by min 24 h change, min volume, min turnover, or search; sort by spike / momentum / volume |
+| 🐋 **Whale Flow** | Biggest absolute money moving: top coins by 24 h volume among high-turnover coins (turnover ≥ 2%) |
+| ⚖️ **Compare** | 2–4 assets side by side (price, 24h/7d, volume, turnover, momentum) |
 | 🆕 **New Listings Radar** | Freshly listed coins on CMC, with price & 24 h change |
-| 🌍 **Market Overview** | Total market cap, 24 h volume, BTC & ETH dominance, **Fear & Greed Index**, **Altcoin Season Index** |
+| 🌍 **Market Overview** | Total market cap, 24 h volume, BTC & ETH dominance, **Fear & Greed Index**, **Altcoin Season Index** — each panel labelled with its own data source |
 | ⭐ **Watchlist & Alerts** | Add any symbol + a % threshold; get an alert (in-page log) when it moves ≥ threshold in 1 h. Saved in your browser |
 | ⬇ **CSV Export** | Download the current screener view as CSV |
+| 📡 **Live call log** | Every CMC request this server made (endpoint, mode, HTTP status, credits, ms) — visible in the API Proof panel and at `/api/usage` |
+
+## Data modes — live, keyless, demo (honest labels everywhere)
+
+| Mode | When | What the user sees |
+|---|---|---|
+| **LIVE** | `CMC_API_KEY` is set | Real CMC data, all 8 endpoints. Badge `● LIVE MODE` |
+| **KEYLESS** | No key (default) | **Real CMC data via the official keyless public API** for listings, global-metrics, fear-and-greed, altcoin-season. Endpoints that require a key (movers, new listings, watchlist quotes) fall back to clearly-labelled sample data. Badge `● LIVE · KEYLESS`. Verified live 7 Dec 2026 (see `docs/API_PROOF.md` §6 + `docs/evidence/`) |
+| **DEMO** | Keyless disabled (`CMC_KEYLESS=off`) or a call fails | Clearly-labelled sample data, banner + `mode:"demo"` in every response. Nothing is ever presented as live when it isn't. Per-panel sources: the overview labels each panel separately, so a mixed panel says so (`mode:"mixed"`) |
 
 ## Screenshots
 
-> Screenshots are taken from the deployed demo. (To be added after deploy —
-> see [`DEMO.md`](DEMO.md) for the 2–3 min demo video script.)
-
-- Dashboard overview (live mode)
-- Volume-spike screener with filters + CSV export
-- Watchlist alert firing on a 1 h move
+> Screenshots come from the deployed demo once it is live — deployment is a
+> human step (see "Deploy" below). The demo video script is in [`DEMO.md`](DEMO.md).
 
 ## Quick start
 
@@ -43,9 +50,12 @@ npm start
 # open http://localhost:3000
 ```
 
-Without an API key the app runs in **DEMO MODE**: the same UI, the same
-screener math, but with clearly-labelled sample data (banner + `mode:"demo"`
-in every API response). Nothing is presented as live when it isn't.
+Without an API key the app runs in **KEYLESS MODE**: the screener, whale flow,
+market overview (listings/global-metrics/fear-greed/altcoin-season) and CSV
+export serve **real CoinMarketCap data** from the official keyless public API —
+no signup needed. Endpoints that require a key fall back to clearly-labelled
+sample data (see "Data modes" above). Set `CMC_KEYLESS=off` to force demo-only
+mode.
 
 ## Live mode (real CoinMarketCap data)
 
@@ -74,10 +84,10 @@ curl -s http://localhost:3000/api/key-info   # plan + credits used/left
 
 ```
 Browser ──► Express server (server.js) ──► CoinMarketCap API
-  │              │  /api/* proxy routes        │  X-CMC_PRO_API_KEY header
-  │              │  15 s in-memory cache       │  (env var, server-side only)
+  │              │  /api/* proxy routes        │  X-CMC_PRO_API_KEY header (live)
+  │              │  15 s in-memory cache       │  or keyless public API (no key)
   │              ▼                             ▼
-  │         Demo fallback (src/demo-data.js) when no key / on API error
+  │         Demo fallback (src/demo-data.js) when a call fails
   ▼
 public/index.html + app.js + styles.css (no framework, no build step)
 ```
@@ -88,19 +98,35 @@ public/index.html + app.js + styles.css (no framework, no build step)
   below rate limits. Fear & Greed / Altcoin Season are cached 15 minutes
   because CMC itself updates them only every 15 minutes.
 - **One dashboard refresh ≈ 6–7 CMC credits** (see `docs/API_PROOF.md`).
+  In keyless mode the same refresh costs **0 of your credits** (shared
+  anonymous quota) — but the quota can be exhausted on a busy egress IP, in
+  which case that route falls back to labelled sample data.
+- **Tests:** `npm test` — unit tests for the scoring math, keyless client
+  behaviour (stubbed fetch), and an end-to-end smoke test that boots the real
+  server and asserts every `/api/*` route answers 200. No extra dependencies
+  (Node's built-in `node:test`).
+
+## Deploy (one click — needs a human with the hosting account)
+
+- **Vercel:** `vercel` in this folder (config in `vercel.json`; set
+  `CMC_API_KEY` in the project settings for full live mode — without it the
+  deployment still serves real data in keyless mode).
+- **Render:** `render.yaml` (set `CMC_API_KEY` in the dashboard for full
+  live mode).
+- **Any Node host:** `npm install && npm start` (set `PORT` if needed).
 
 ## Endpoints used (CoinMarketCap API)
 
-| Endpoint | Used for |
-|---|---|
-| `GET /v1/cryptocurrency/trending/gainers-losers` | Top gainers & losers (24 h) |
-| `GET /v3/cryptocurrency/listings/latest` | Volume-spike screener (top 100 by market cap) |
-| `GET /v3/cryptocurrency/quotes/latest` | Watchlist quotes by symbol |
-| `GET /v1/cryptocurrency/listings/new` | New listings radar |
-| `GET /v1/global-metrics/quotes/latest` | Total market cap, volume, BTC/ETH dominance |
-| `GET /v3/fear-and-greed/latest` | Fear & Greed Index (0–100) |
-| `GET /v1/altcoin-season-index/latest` | Altcoin Season Index (0–100) |
-| `GET /v1/key/info` | Plan + credit usage (shown in the API Proof panel) |
+| Endpoint | Used for | Keyless? |
+|---|---|---|
+| `GET /v1/cryptocurrency/trending/gainers-losers` | Top gainers & losers (24 h) | No — key required |
+| `GET /v3/cryptocurrency/listings/latest` | Volume-spike screener + Whale Flow (top 100 by market cap) | **Yes** |
+| `GET /v3/cryptocurrency/quotes/latest` | Watchlist quotes by symbol; Compare panel | No — key required |
+| `GET /v1/cryptocurrency/listings/new` | New listings radar | No — key required |
+| `GET /v1/global-metrics/quotes/latest` | Total market cap, volume, BTC/ETH dominance | **Yes** |
+| `GET /v3/fear-and-greed/latest` | Fear & Greed Index (0–100) | **Yes** |
+| `GET /v1/altcoin-season-index/latest` | Altcoin Season Index (0–100) | **Yes** |
+| `GET /v1/key/info` | Plan + credit usage (shown in the API Proof panel) | No — key required |
 
 Base URL: `https://pro-api.coinmarketcap.com` · Auth: `X-CMC_PRO_API_KEY` header.
 Full proof — code snippet + real response shapes + credit math — is in
@@ -116,25 +142,46 @@ spike score = turnover% × (1 + volume_change_24h% / 100)   [volume growth floor
 A coin whose daily volume equals its whole market cap scores ~100 before the
 volume-growth boost. High turnover + rising volume is the classic footprint
 of whales / momentum moving in — that's what the screener surfaces, sorted
-highest score first. The formula is implemented in `server.js` (`spikeScore`)
-and shown in the UI.
+highest score first. The formula is implemented in `src/scoring.js`
+(`spikeScore`) and shown in the UI.
+
+```
+momentum (0–100) = 0.15 × pct(1h) + 0.35 × pct(24h) + 0.30 × pct(7d)
+                 + 0.20 × pct(volume_change_24h)
+```
+
+`pct(field)` is the coin's percentile rank (0–100) for that field inside the
+fetched universe (usually top 100 by market cap): 50 = the median coin of
+this fetch, 90+ = top decile. Percentiles make the score comparable across
+days — a raw "+8% in 24h" means little without knowing what the rest of the
+market did. Missing fields count as the median (50), never as zero. The
+weights favour the 24h/7d trend; volume change is the confirmation leg.
+Implemented in `src/scoring.js` (`momentumScore`), unit-tested in
+`test/scoring.test.js`.
+
+**Whale Flow:** top 10 coins by absolute `volume_24h` among rows with
+turnover ≥ 2% — the biggest money actually moving, not just the biggest
+percentage movers. Implemented in `src/scoring.js` (`whaleRows`).
 
 ## API routes (this server)
 
 | Route | Description |
 |---|---|
-| `GET /api/status` | Mode (live/demo), endpoints in use |
-| `GET /api/overview` | Global metrics + Fear & Greed + Altcoin Season |
+| `GET /api/status` | Mode (live/keyless/demo), endpoints in use |
+| `GET /api/usage` | Live CMC call log (endpoint, mode, HTTP, credits, ms) |
+| `GET /api/overview` | Global metrics + Fear & Greed + Altcoin Season (per-part sources) |
 | `GET /api/movers?limit=10` | `{ gainers[], losers[] }` |
-| `GET /api/screener?limit=100&minChange24h=&minVolume24h=&minTurnover=&q=` | Ranked volume-spike list |
+| `GET /api/screener?limit=100&minChange24h=&minVolume24h=&minTurnover=&q=&sort=spike\|momentum\|volume` | Ranked volume-spike list (rows carry `spike` + `momentum`) |
+| `GET /api/whale?limit=10&minTurnover=2` | Whale Flow — top coins by absolute volume among high-turnover coins |
+| `GET /api/compare?symbols=BTC,ETH,SOL` | 2–4 assets side by side (with `spike` + `momentum`) |
 | `GET /api/new-listings` | New listings |
 | `GET /api/quotes?symbols=BTC,ETH` | Watchlist quotes |
 | `GET /api/key-info` | Plan + credit usage |
 | `GET /api/export.csv?limit=100` | CSV download of the screener |
 | `GET /health` | Health check |
 
-Every `/api/*` response includes `"mode": "live" | "demo"` and
-`"source": "coinmarketcap" | "sample"`.
+Every `/api/*` response includes `"mode": "live" | "keyless" | "mixed" | "demo"` and
+`"source": "coinmarketcap" | "coinmarketcap-keyless" | "sample" | "mixed"`.
 
 ## What the API made possible — and where it limited us
 
@@ -157,6 +204,12 @@ Every `/api/*` response includes `"mode": "live" | "demo"` and
   (one call per coin). We approximate with turnover (volume/market cap) +
   24 h volume change instead; the formula is documented, but a native
   `volume_7d_average` field on listings would make spike detection exact.
+- **Keyless quota is shared and opaque.** The keyless public API works without
+  a key, but the anonymous quota is per-egress-IP and its size is not
+  documented — on a busy shared IP it returns 1022 ("limit for anonymous
+  access") for some endpoints while others still work. The app handles this
+  per-route (fallback to labelled sample data), but a documented quota or a
+  `Retry-After` header would make keyless deployments predictable.
 - **No WebSocket on the free/hackathon tiers for this use case** (REST-only
   in practice for us) — 15 s polling is fine, but push would cut credits.
 - **Gainers-losers returns a single sorted list**, not separate gainers and
@@ -173,18 +226,25 @@ Every `/api/*` response includes `"mode": "live" | "demo"` and
 
 ```
 cmc-momentum-whale-radar/
-├── server.js            # Express server + /api/* proxy + screener math + CSV
+├── server.js            # Express server + /api/* proxy + routes
 ├── src/
-│   ├── cmc.js           # CMC client (key from env, 15 s cache, 8 endpoints)
-│   └── demo-data.js     # Clearly-labelled SAMPLE data (demo mode only)
+│   ├── cmc.js           # CMC client (key / keyless / demo, 15 s cache, call log, 8 endpoints)
+│   ├── scoring.js       # Pure scoring math (spike, momentum 0–100, whale flow) — unit-tested
+│   └── demo-data.js     # Clearly-labelled SAMPLE data (demo fallback only)
+├── test/                # node:test suite — `npm test` (scoring, keyless client, server smoke)
 ├── public/
 │   ├── index.html       # Dashboard
-│   ├── app.js           # Fetch, 15 s refresh, watchlist/alerts (localStorage), CSV
+│   ├── app.js           # Fetch, 15 s refresh, watchlist/alerts (localStorage), CSV, compare
 │   └── styles.css       # Dark theme, no framework
 ├── docs/
-│   └── API_PROOF.md     # Code snippet + real response shapes + credit math
+│   ├── API_PROOF.md     # Code snippet + real response shapes + credit math + keyless evidence
+│   └── evidence/        # Recorded real CMC responses (keyless, no key involved)
+├── submission/
+│   └── SUBMISSION.md    # DoraHacks submission text (description, endpoints, checklist)
 ├── DEMO.md              # 2–3 min demo video script / storyboard
 ├── .env.example         # CMC_API_KEY template (never commit a real key)
+├── vercel.json          # One-click Vercel deploy
+├── render.yaml          # One-click Render deploy
 └── package.json         # Node >= 18, only dependency: express
 ```
 
@@ -199,5 +259,4 @@ cmc-momentum-whale-radar/
 
 ## License
 
-MIT — see `LICENSE` (to be added on first release if needed; code is original
-work built for this hackathon, 7–9 Dec 2026).
+MIT — see `LICENSE`. Code is original work built for this hackathon, 7–9 Dec 2026.
