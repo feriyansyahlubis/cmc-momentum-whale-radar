@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CMC Momentum &amp; Whale Radar — Live Crypto Screener</title>
+<meta name="description" content="Live crypto momentum screener powered by the CoinMarketCap API: top gainers/losers, volume-spike radar, new listings, BTC dominance, Fear & Greed, watchlist alerts. Built for the Build with CMC API Hackathon Round 2.">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">◉</div>
+    <div>
+      <h1>CMC Momentum &amp; Whale Radar</h1>
+      <p class="subtitle">Live crypto screener · powered by the <strong>CoinMarketCap API</strong> · #BuildwithCMC</p>
+    </div>
+  </div>
+  <div class="status">
+    <span id="modeBadge" class="badge demo">DEMO MODE</span>
+    <span id="lastUpdated" class="muted">—</span>
+    <span class="muted">↻ <span id="countdown">15</span>s</span>
+    <button id="pauseBtn" class="btn small" title="Pause auto-refresh">⏸ Pause</button>
+    <button id="refreshBtn" class="btn small primary">Refresh now</button>
+  </div>
+</header>
+
+<div id="demoBanner" class="banner demo" hidden>
+  ⚠️ <strong>DEMO MODE — sample data.</strong> No <code>CMC_API_KEY</code> is configured on this server,
+  so the numbers below are clearly-labelled illustrative samples (same shape as real CMC responses).
+  Set <code>CMC_API_KEY</code> to switch to live CoinMarketCap data. See README.
+</div>
+<div id="liveBanner" class="banner live" hidden>
+  ● <strong>LIVE MODE</strong> — data is streaming from the CoinMarketCap API (prices refresh every 15s).
+</div>
+
+<main>
+  <!-- ============ MARKET OVERVIEW ============ -->
+  <section class="panel" id="overviewPanel">
+    <h2>Market Overview <span class="muted small" id="overviewSrc"></span></h2>
+    <div class="cards" id="overviewCards">
+      <div class="card"><span class="label">Total Market Cap</span><strong id="totalMcap">—</strong><span class="muted" id="totalMcapChg"></span></div>
+      <div class="card"><span class="label">24h Volume</span><strong id="totalVol">—</strong><span class="muted" id="totalVolChg"></span></div>
+      <div class="card"><span class="label">BTC Dominance</span><strong id="btcDom">—</strong><span class="muted" id="btcDomChg"></span></div>
+      <div class="card"><span class="label">ETH Dominance</span><strong id="ethDom">—</strong><span class="muted" id="ethDomChg"></span></div>
+      <div class="card gauge-card">
+        <span class="label">Fear &amp; Greed Index</span>
+        <strong id="fgValue">—</strong>
+        <div class="gauge"><div id="fgBar" class="gauge-fill"></div><div id="fgMarker" class="gauge-marker"></div></div>
+        <span class="muted" id="fgLabel"></span>
+      </div>
+      <div class="card gauge-card">
+        <span class="label">Altcoin Season Index</span>
+        <strong id="altValue">—</strong>
+        <div class="gauge"><div id="altBar" class="gauge-fill"></div><div id="altMarker" class="gauge-marker"></div></div>
+        <span class="muted" id="altLabel"></span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ MOVERS ============ -->
+  <section class="grid-2">
+    <div class="panel">
+      <h2>🚀 Top Gainers <span class="muted small">24h</span></h2>
+      <table class="tbl" id="gainersTbl">
+        <thead><tr><th>#</th><th>Asset</th><th>Price</th><th>24h</th><th>7d</th><th>Vol 24h</th></tr></thead>
+        <tbody><tr><td colspan="6" class="muted">Loading…</td></tr></tbody>
+      </table>
+    </div>
+    <div class="panel">
+      <h2>📉 Top Losers <span class="muted small">24h</span></h2>
+      <table class="tbl" id="losersTbl">
+        <thead><tr><th>#</th><th>Asset</th><th>Price</th><th>24h</th><th>7d</th><th>Vol 24h</th></tr></thead>
+        <tbody><tr><td colspan="6" class="muted">Loading…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ============ VOLUME SPIKE SCREENER ============ -->
+  <section class="panel" id="screenerPanel">
+    <div class="panel-head">
+      <h2>🌊 Volume-Spike Screener <span class="muted small">— coins whose 24h volume is surging vs. their market cap</span></h2>
+      <div class="actions">
+        <button id="exportBtn" class="btn">⬇ Export CSV</button>
+      </div>
+    </div>
+    <p class="muted small">Spike score = (Volume 24h ÷ Market Cap × 100) boosted by 24h volume growth.
+      High turnover + rising volume = whales / momentum moving in. See README for the exact formula.</p>
+    <div class="filters">
+      <label>Search <input id="fSearch" type="text" placeholder="BTC, Solana…"></label>
+      <label>Min 24h change % <input id="fMinChange" type="number" value="0" step="1"></label>
+      <label>Min volume 24h (USD) <input id="fMinVolume" type="number" value="1000000" step="1000000"></label>
+      <label>Min turnover % <input id="fMinTurnover" type="number" value="0" step="0.5"></label>
+      <button id="applyFilters" class="btn primary">Apply</button>
+    </div>
+    <div class="table-wrap">
+      <table class="tbl" id="screenerTbl">
+        <thead><tr><th>#</th><th>Asset</th><th>Price</th><th>1h</th><th>24h</th><th>7d</th><th>Vol 24h</th><th>Vol Δ24h</th><th>Turnover</th><th>Spike score</th><th></th></tr></thead>
+        <tbody><tr><td colspan="11" class="muted">Loading…</td></tr></tbody>
+      </table>
+    </div>
+    <p class="muted small" id="screenerCount"></p>
+  </section>
+
+  <!-- ============ NEW LISTINGS + WATCHLIST ============ -->
+  <section class="grid-2">
+    <div class="panel">
+      <h2>🆕 New Listings <span class="muted small">fresh on CMC</span></h2>
+      <table class="tbl" id="newTbl">
+        <thead><tr><th>Asset</th><th>Price</th><th>24h</th><th>Added</th></tr></thead>
+        <tbody><tr><td colspan="4" class="muted">Loading…</td></tr></tbody>
+      </table>
+    </div>
+
+    <div class="panel" id="watchPanel">
+      <h2>⭐ Watchlist &amp; Alerts <span class="muted small">stored in your browser</span></h2>
+      <div class="filters">
+        <input id="wlSymbol" type="text" placeholder="Symbol, e.g. BTC" maxlength="12">
+        <label>Alert if |1h move| ≥ <input id="wlThreshold" type="number" value="2" step="0.5" min="0.1"> %</label>
+        <button id="wlAdd" class="btn primary">+ Add</button>
+      </div>
+      <table class="tbl" id="watchTbl">
+        <thead><tr><th>Asset</th><th>Price</th><th>1h</th><th>24h</th><th>Alert ≥</th><th></th></tr></thead>
+        <tbody><tr><td colspan="6" class="muted">Watchlist empty — add a symbol above, or use “+ Watch” in the screener.</td></tr></tbody>
+      </table>
+      <h3>🔔 Alert log</h3>
+      <ul id="alertLog" class="alert-log"><li class="muted">No alerts yet. Alerts fire when a watched coin moves ≥ your threshold in 1 hour.</li></ul>
+      <button id="clearAlerts" class="btn small">Clear log</button>
+    </div>
+  </section>
+
+  <!-- ============ PROOF / CREDITS ============ -->
+  <section class="panel" id="proofPanel">
+    <h2>🔌 API Proof <span class="muted small">what this app calls, live</span></h2>
+    <p class="muted">Every number on this page comes from the CoinMarketCap API via a server-side proxy
+      (<code>/api/*</code>) — the API key never leaves the server. Endpoints in use:</p>
+    <ul class="endpoints" id="endpointList"></ul>
+    <p class="muted small" id="keyInfo">Plan / credit usage: loading…</p>
+    <p class="muted small">Full proof (code snippet + real response shape) is in
+      <code>docs/API_PROOF.md</code> and the README. Source: <a href="https://github.com/feriyansyahlubis/cmc-momentum-whale-radar" target="_blank" rel="noopener">github.com/feriyansyahlubis/cmc-momentum-whale-radar</a></p>
+  </section>
+</main>
+
+<footer class="muted small">
+  CMC Momentum &amp; Whale Radar · Built for “Build with CMC: API Hackathon Round 2” (DoraHacks × CoinMarketCap) ·
+  Track: Markets &amp; Trading Tools · Data: CoinMarketCap API (or labelled sample data in demo mode) ·
+  Not financial advice.
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>
