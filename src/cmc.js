@@ -252,11 +252,75 @@ function getListings(limit = 100, sort = 'market_cap') {
   );
 }
 
+// Canonical CMC ids for the coins this app compares / watchlists.
+// CMC v3 quotes/latest?symbol=... returns EVERY token sharing a symbol
+// (28 rows for BTC,ETH,SOL alone), so "one row per symbol" is ambiguous:
+// the old code took the LAST row per symbol, which was a meme token
+// (BTC -> "Big Titty Coin" id 42691, ETH -> "Bridged ETH" id 39555,
+// SOL -> "Solidify" id 29905, price null) while reporting mode "live".
+// Querying by id returns exactly one coin per id, so known symbols are
+// always resolved by id. Every id below was verified live 7 Dec 2026
+// (listings/latest top 200 + cryptocurrency/map) — note the demo file's
+// ids for ZEC/XLM/SUI/PENGU/ASTER/PUMP/LDO/VIRTUAL/M were stale/wrong
+// and are NOT used here. TON is deliberately absent: CMC now lists
+// Toncoin (id 11419) under the symbol GRAM, so no TON id can satisfy
+// the symbol-keyed contract; TON falls through to the fallback below.
+const SYMBOL_TO_CMC_ID = {
+  BTC: 1, ETH: 1027, USDT: 825, BNB: 1839, SOL: 5426, XRP: 52,
+  USDC: 3408, ZEC: 1437, DOGE: 74, TRX: 1958, ADA: 2010, XLM: 512,
+  UNI: 7083, LINK: 1975, NEAR: 6535, SUI: 20947, CRO: 3635, AAVE: 7278,
+  PENGU: 34466, ASTER: 36341, PUMP: 36507, MYX: 36410, ZORA: 35931,
+  ATOM: 3794, DOT: 6636, LDO: 8000, VIRTUAL: 29420, M: 35491,
+};
+
+// From a symbol-query response (all tokens sharing the requested symbols),
+// keep exactly one coin per symbol: the largest market cap. That is the
+// canonical coin (Bitcoin among BTC tickers, Ethereum among ETH, ...).
+// Used only for symbols with no known CMC id above.
+function pickCanonicalBySymbol(items) {
+  const best = new Map(); // symbol -> coin
+  for (const c of items) {
+    if (!c || !c.symbol) continue;
+    const prev = best.get(c.symbol);
+    const mcap = c.quote && c.quote.USD ? c.quote.USD.market_cap || 0 : 0;
+    const prevMcap = prev && prev.quote && prev.quote.USD ? prev.quote.USD.market_cap || 0 : 0;
+    if (!prev || mcap > prevMcap) best.set(c.symbol, c);
+  }
+  return [...best.values()];
+}
+
 function getQuotes(symbols) {
-  const key = symbols.slice().sort().join(',');
-  return cached(`quotes:${key}`, TTL_FAST, () =>
-    transport('/v3/cryptocurrency/quotes/latest', { symbol: key, convert: 'USD' }, false)
-  );
+  const upper = symbols.map((s) => String(s).toUpperCase());
+  const key = upper.slice().sort().join(',');
+  return cached(`quotes:${key}`, TTL_FAST, async () => {
+    const known = upper.filter((s) => SYMBOL_TO_CMC_ID[s]);
+    const unknown = upper.filter((s) => !SYMBOL_TO_CMC_ID[s]);
+    const rows = [];
+    // CMC accepts id OR symbol per call, never mixed — so known symbols go
+    // out as one id-based call (exact), unknown ones as a symbol call.
+    if (known.length) {
+      const json = await transport('/v3/cryptocurrency/quotes/latest', {
+        id: known.map((s) => SYMBOL_TO_CMC_ID[s]).join(','),
+        convert: 'USD',
+      }, false);
+      rows.push(...Object.values(json.data));
+    }
+    if (unknown.length) {
+      const json = await transport('/v3/cryptocurrency/quotes/latest', {
+        symbol: unknown.join(','),
+        convert: 'USD',
+      }, false);
+      rows.push(...pickCanonicalBySymbol(Object.values(json.data)));
+    }
+    // One row per requested symbol, in requested order. Callers
+    // (server.js /api/compare + /api/quotes) read Object.values(json.data),
+    // which for this array is exactly these rows.
+    const bySymbol = new Map(rows.map((c) => [c.symbol, c]));
+    return {
+      status: { error_code: '0' },
+      data: upper.map((s) => bySymbol.get(s)).filter(Boolean),
+    };
+  });
 }
 
 function getNewListings(limit = 20) {
