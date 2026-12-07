@@ -36,7 +36,13 @@ const PORT = process.env.PORT || 3000;
 const MODE = cmc.mode(); // 'live' | 'keyless' (server-wide default; per-route may fall back to 'demo')
 
 app.use(express.json());
-app.use(express.static(path.join(__dirname, 'public')));
+// Static files + SPA fallback only when run as a standalone server
+// (node server.js / npm start). When required by a serverless function
+// (Netlify Functions), the platform serves public/ from the publish
+// directory and the fallback must not answer HTML for unmatched /api/*.
+if (require.main === module) {
+  app.use(express.static(path.join(__dirname, 'public')));
+}
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -443,11 +449,17 @@ app.get('/api/export.csv', async (req, res) => {
 
 app.get('/health', (req, res) => res.json({ ok: true, mode: MODE, time: new Date().toISOString() }));
 
-// SPA fallback
-app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
+// SPA fallback (standalone server only — see note above)
+if (require.main === module) {
+  app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
+}
 
-app.listen(PORT, () => {
-  console.log(`\n  CMC Momentum & Whale Radar — http://localhost:${PORT}`);
-  console.log(`  Mode: ${MODE.toUpperCase()}${MODE === 'live' ? ' (CoinMarketCap API, key)' : MODE === 'keyless' ? ' (CoinMarketCap keyless public API where available; sample data where a key is required)' : ' (set CMC_API_KEY for live CoinMarketCap data)'}`);
-  console.log(`  Refresh: every 15s | Endpoints: /api/status /api/usage /api/movers /api/screener /api/whale /api/compare /api/new-listings /api/trending /api/whale-flows /api/smart-money /api/overview /api/quotes /api/key-info /api/export.csv\n`);
-});
+if (require.main === module) {
+  app.listen(PORT, () => {
+    console.log(`\n  CMC Momentum & Whale Radar — http://localhost:${PORT}`);
+    console.log(`  Mode: ${MODE.toUpperCase()}${MODE === 'live' ? ' (CoinMarketCap API, key)' : MODE === 'keyless' ? ' (CoinMarketCap keyless public API where available; sample data where a key is required)' : ' (set CMC_API_KEY for live CoinMarketCap data)'}`);
+    console.log(`  Refresh: every 15s | Endpoints: /api/status /api/usage /api/movers /api/screener /api/whale /api/compare /api/new-listings /api/trending /api/whale-flows /api/smart-money /api/overview /api/quotes /api/key-info /api/export.csv\n`);
+  });
+}
+
+module.exports = app;

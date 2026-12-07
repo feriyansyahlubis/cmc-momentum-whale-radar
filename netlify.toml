@@ -1,0 +1,24 @@
+# Netlify config — CMC Momentum & Whale Radar
+# Functions run the Express app via serverless-http (netlify/functions/api.js).
+# Static dashboard is served from public/ by Netlify's CDN.
+# Secrets (CMC_API_KEY) are NEVER set here — only via Netlify UI/CLI env vars.
+
+[build]
+  command = "echo Building Functions"
+  publish = "public"
+
+[functions]
+  directory = "netlify/functions"
+  external_node_modules = ["express"]
+  node_bundler = "esbuild"
+
+[[redirects]]
+  from = "/api/*"
+  to = "/.netlify/functions/api/:splat"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

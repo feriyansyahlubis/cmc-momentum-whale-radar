@@ -137,7 +137,7 @@ async function cmcGet(path, params = {}) {
       'X-CMC_PRO_API_KEY': API_KEY,
       Accept: 'application/json',
     },
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(10000),
   });
   const json = await res.json().catch(() => null);
   if (json) normalizeV3(json);
@@ -174,7 +174,7 @@ async function cmcGetKeyless(path, params = {}) {
   const res = await fetch(url.toString(), {
     method: 'GET',
     headers: { Accept: 'application/json' },
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(10000),
   });
   const json = await res.json().catch(() => null);
   if (json) normalizeV3(json);
