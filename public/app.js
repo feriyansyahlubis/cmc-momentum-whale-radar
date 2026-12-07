@@ -6,7 +6,7 @@
 
 const REFRESH_SECONDS = 15;
 
-const $ = (id) => document.getElementById(id);
+const $ = (sel) => document.querySelector('#' + sel);
 const state = {
   mode: 'demo',
   paused: false,
@@ -19,7 +19,7 @@ const state = {
 
 // ---------------------------------------------------------------- formatting
 const fmtUSD = (n, digits = 2) =>
-  n == null ? '—' : '$' + Number(n).toLocaleString('en-US', { maximumFractionDigits: digits, minimumFractionDigits: n < 1 ? 4 : digits });
+  n == null ? '—' : '$' + Number(n).toLocaleString('en-US', { maximumFractionDigits: Math.max(digits, n < 1 ? 4 : digits), minimumFractionDigits: n < 1 ? 4 : digits });
 const fmtBig = (n) =>
   n == null ? '—' : '$' + Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 }).format(n);
 const fmtPct = (n) =>
