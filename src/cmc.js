@@ -70,6 +70,78 @@ function getCallLog() {
   return [...callLog].reverse(); // newest first
 }
 
+// ---------------------------------------------------------------------------
+// Rate limiting + pacing (added 7 Dec 2026 after live 1008 errors).
+//
+// The Basic plan's per-minute rate limit is low enough that ONE dashboard
+// visitor already cost ~15 CMC calls/min with the old 15 s TTLs (movers 4 +
+// listings 4 + new-listings 4 + global 1 + trending 2 per minute; ~23/min
+// with a watchlist + compare active). Two concurrent visitors — or a cold
+// Netlify container + a curl burst — pushed it over the limit (error 1008),
+// and with no backoff every 15 s refresh retried into the same wall.
+//
+// Three layers keep this process under ~20 calls/min with margin:
+//   1. Longer TTLs (below): a single visitor now costs ~4 calls/min.
+//   2. A token budget: at most RATE_BUDGET_PER_MIN real CMC calls per
+//      rolling minute per process; past the budget, callers get stale data
+//      (or the demo fallback) instead of another CMC request.
+//   3. A cooldown: after any 1008 (or HTTP 429) no CMC call is attempted
+//      for RATE_LIMIT_COOLDOWN_MS; stale data is served instead.
+// A 200 ms minimum gap between call starts also smooths cold-start bursts
+// (a fresh container fires ~9 calls at once on first dashboard load).
+// All four knobs are env-overridable (see below) for tests/ops.
+// ---------------------------------------------------------------------------
+function envInt(name, fallback) {
+  const v = parseInt(process.env[name], 10);
+  return Number.isFinite(v) && v >= 0 ? v : fallback;
+}
+
+const RATE_BUDGET_PER_MIN = envInt('CMC_MAX_CALLS_PER_MIN', 20);
+const RATE_LIMIT_COOLDOWN_MS = envInt('CMC_RATE_LIMIT_COOLDOWN_MS', 30 * 1000);
+const MIN_CALL_GAP_MS = envInt('CMC_MIN_CALL_GAP_MS', 200);
+
+const callStarts = []; // ms timestamps of CMC calls started in the last 60 s
+let rateLimitedUntil = 0; // ms epoch; no CMC calls while Date.now() < this
+
+function acquireBudget() {
+  const now = Date.now();
+  if (now < rateLimitedUntil) {
+    const err = new Error(
+      `CMC rate-limit cooldown active until ${new Date(rateLimitedUntil).toISOString()}; serving stale/demo data`
+    );
+    err.code = 'RATE_LIMITED';
+    throw err;
+  }
+  while (callStarts.length && callStarts[0] <= now - 60000) callStarts.shift();
+  if (callStarts.length >= RATE_BUDGET_PER_MIN) {
+    const err = new Error(
+      `CMC call budget exhausted (${RATE_BUDGET_PER_MIN}/min); serving stale/demo data`
+    );
+    err.code = 'RATE_BUDGET';
+    throw err;
+  }
+  callStarts.push(now);
+}
+
+function noteRateLimit() {
+  rateLimitedUntil = Date.now() + RATE_LIMIT_COOLDOWN_MS;
+}
+
+// Serialises only the START of each CMC call (fetches still run
+// concurrently): consecutive calls begin at least MIN_CALL_GAP_MS apart.
+let lastCallStart = 0;
+let slotChain = Promise.resolve();
+
+function waitForSlot() {
+  const task = slotChain.then(async () => {
+    const wait = Math.max(0, lastCallStart + MIN_CALL_GAP_MS - Date.now());
+    lastCallStart = Date.now() + wait;
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+  });
+  slotChain = task.catch(() => {});
+  return task;
+}
+
 function cmcError(json, res) {
   const st = (json && json.status) || {};
   // CMC v3 endpoints return error_code as the STRING '0' on success
@@ -131,6 +203,8 @@ async function cmcGet(path, params = {}) {
     if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, String(v));
   }
   const started = Date.now();
+  await waitForSlot();
+  acquireBudget();
   const res = await fetch(url.toString(), {
     method: 'GET',
     headers: {
@@ -141,6 +215,7 @@ async function cmcGet(path, params = {}) {
   });
   const json = await res.json().catch(() => null);
   if (json) normalizeV3(json);
+  if (res.status === 429 || Number(json?.status?.error_code) === 1008) noteRateLimit();
   logCall({
     endpoint: path,
     mode: 'live',
@@ -171,6 +246,8 @@ async function cmcGetKeyless(path, params = {}) {
     if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, String(v));
   }
   const started = Date.now();
+  await waitForSlot();
+  acquireBudget();
   const res = await fetch(url.toString(), {
     method: 'GET',
     headers: { Accept: 'application/json' },
@@ -178,6 +255,7 @@ async function cmcGetKeyless(path, params = {}) {
   });
   const json = await res.json().catch(() => null);
   if (json) normalizeV3(json);
+  if (res.status === 429 || Number(json?.status?.error_code) === 1008) noteRateLimit();
   logCall({
     endpoint: path,
     mode: 'keyless',
@@ -193,29 +271,87 @@ async function cmcGetKeyless(path, params = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// Tiny in-memory cache. CMC "latest" prices refresh every 15s (since Nov 2026),
-// so a 15s TTL keeps the dashboard live while staying far below the
-// Basic plan rate limit (50 req/min) and credit budget.
-// Fear & Greed / Altcoin Season update every 15 minutes -> 15 min TTL.
+// In-memory cache with single-flight dedupe + stale-on-error.
+//
+// TTLs (raised 7 Dec 2026 after live 1008 rate-limit errors — the old
+// 15 s fast TTL expired exactly on every 15 s dashboard refresh, so every
+// cycle re-fetched everything):
+//   FAST 60 s  — listings / movers / quotes / new-listings (CMC "latest"
+//                data itself refreshes every 15 s, so 60 s costs at most
+//                45 s of extra staleness on fast-moving panels)
+//   MED  5 min — global metrics / trending / most-visited / key-info
+//                (24 h stats and plan/usage barely move minute to minute)
+//   SLOW 15 min — fear & greed / altcoin season (CMC updates them 15-minutely)
+// One visitor now costs ~4 CMC calls/min steady-state (~6 with a watchlist
+// + compare active), down from ~15 (~23) — plus the 20/min budget above,
+// so even 3 concurrent visitors stay under the Basic per-minute limit.
+//
+// Single-flight: concurrent identical requests share one in-flight fetch
+// instead of each hitting CMC (a dashboard refresh fires screener + whale
+// + several panels in the same instant).
+//
+// Stale-on-error: when a fetch fails (1008 rate limit, 5xx, network,
+// budget exhausted) AND a previous good value exists (kept up to
+// STALE_MAX_MS past expiry), the stale value is served instead of failing
+// — the route stays live and labels the response stale (see isStale())
+// rather than flipping the panel to labelled sample data. Only a key that
+// never succeeded throws, so routes still fall back to demo on first load.
 // ---------------------------------------------------------------------------
-const cache = new Map(); // key -> { expiresAt, value }
+const cache = new Map(); // key -> { expiresAt, staleUntil, value }
+const inflight = new Map(); // key -> Promise<value>
+const staleMarks = new WeakMap(); // value object -> true (served stale this time)
+
+/** True when this value object was served from the stale cache. */
+function isStale(value) {
+  return staleMarks.get(value) === true;
+}
 
 function cached(key, ttlMs, fn) {
   const hit = cache.get(key);
-  if (hit && hit.expiresAt > Date.now()) return Promise.resolve(hit.value);
-  // Promise.resolve().then(fn): a synchronous throw inside fn becomes a
-  // rejection (not a sync throw), so callers can uniformly .catch() it.
-  return Promise.resolve()
+  const now = Date.now();
+  if (hit && hit.expiresAt > now) {
+    staleMarks.delete(hit.value);
+    return Promise.resolve(hit.value);
+  }
+  const running = inflight.get(key);
+  if (running) return running;
+  const p = Promise.resolve()
     .then(fn)
-    .then((value) => {
-      cache.set(key, { expiresAt: Date.now() + ttlMs, value });
-      return value;
-    });
+    .then(
+      (value) => {
+        cache.set(key, {
+          expiresAt: Date.now() + ttlMs,
+          // Stale window runs from EXPIRY, not from fetch time — otherwise
+          // a slow endpoint (TTL 15 min) could never serve stale inside a
+          // 10 min window. Stale is servable for STALE_MAX_MS past expiry.
+          staleUntil: Date.now() + ttlMs + STALE_MAX_MS,
+          value,
+        });
+        staleMarks.delete(value);
+        return value;
+      },
+      (err) => {
+        if (hit && Date.now() < hit.staleUntil) {
+          staleMarks.set(hit.value, true);
+          return hit.value;
+        }
+        throw err;
+      }
+    );
+  inflight.set(key, p);
+  // Detach cleanup from the returned promise so a rejection here cannot
+  // surface as an unhandled rejection (callers handle p itself).
+  p.then(
+    () => { if (inflight.get(key) === p) inflight.delete(key); },
+    () => { if (inflight.get(key) === p) inflight.delete(key); }
+  );
+  return p;
 }
 
-const TTL_FAST = 15 * 1000; // listings / movers / quotes
-const TTL_SLOW = 15 * 60 * 1000; // fear & greed / altcoin season
-const TTL_MED = 60 * 1000; // global metrics
+const TTL_FAST = envInt('CMC_TTL_FAST_MS', 60 * 1000); // listings / movers / quotes
+const TTL_SLOW = envInt('CMC_TTL_SLOW_MS', 15 * 60 * 1000); // fear & greed / altcoin season
+const TTL_MED = envInt('CMC_TTL_MED_MS', 5 * 60 * 1000); // global metrics
+const STALE_MAX_MS = envInt('CMC_STALE_MAX_MS', 10 * 60 * 1000); // serve stale up to 10 min past expiry
 
 /**
  * Pick the transport for one endpoint: keyed call when a key exists,
@@ -373,6 +509,11 @@ module.exports = {
   cmcGet,
   cmcGetKeyless,
   getCallLog,
+  isStale,
+  TTL_FAST,
+  TTL_MED,
+  TTL_SLOW,
+  RATE_BUDGET_PER_MIN,
   getGainersLosers,
   getListings,
   getQuotes,

@@ -51,11 +51,14 @@ if (require.main === module) {
 /**
  * Wrap a CMC-or-demo fetch: try live/keyless, fall back to demo data on any
  * error. The response always says which mode actually served the data.
+ * When the live fetch fails but a stale cached value exists, cmc serves it
+ * instead of throwing — the response then carries stale:true (data is real,
+ * just older than the TTL), never silently presented as fresh.
  */
 async function withFallback(liveFn, demoValue, res, label) {
   try {
     const data = await liveFn();
-    return res.json({ mode: MODE, source: MODE === 'live' ? 'coinmarketcap' : 'coinmarketcap-keyless', data });
+    return res.json({ mode: MODE, source: MODE === 'live' ? 'coinmarketcap' : 'coinmarketcap-keyless', ...(cmc.isStale(data) ? { stale: true } : {}), data });
   } catch (err) {
     console.error(`[${MODE}:${label}] ${err.message} — falling back to demo data`);
     return res.json({
@@ -69,6 +72,13 @@ async function withFallback(liveFn, demoValue, res, label) {
 
 function demoListings(limit) {
   return { status: demo.MOVERS.status, data: demo.LISTINGS.slice(0, limit) };
+}
+
+// Spread into a route response when its CMC payload was served from the
+// stale cache (real data, older than the TTL) — e.g. during a 1008
+// rate-limit cooldown. Omitted when the data is fresh.
+function staleFlag(raw) {
+  return cmc.isStale(raw) ? { stale: true } : {};
 }
 
 function demoMovers(limit) {
@@ -121,6 +131,8 @@ app.get('/api/status', (req, res) => {
       'GET /v1/altcoin-season-index/latest',
     ],
     refreshSeconds: 15,
+    dataTtlSeconds: { fast: cmc.TTL_FAST / 1000, medium: cmc.TTL_MED / 1000, slow: cmc.TTL_SLOW / 1000 },
+    rateBudgetPerMinute: cmc.RATE_BUDGET_PER_MIN,
     timestamp: new Date().toISOString(),
     note:
       MODE === 'live'
@@ -149,6 +161,7 @@ app.get('/api/movers', async (req, res) => {
       mode: MODE,
       source: MODE === 'live' ? 'coinmarketcap' : 'coinmarketcap-keyless',
       credit_count: json.status && json.status.credit_count,
+      ...staleFlag(json),
       data: {
         gainers: sorted.slice(0, limit),
         losers: sorted.slice(-limit).reverse(),
@@ -191,6 +204,7 @@ app.get('/api/screener', async (req, res) => {
     source: servedMode === 'live' ? 'coinmarketcap' : servedMode === 'keyless' ? 'coinmarketcap-keyless' : 'sample',
     credit_count: raw.status && raw.status.credit_count,
     ...(warning ? { warning } : {}),
+    ...staleFlag(raw),
     data: rows,
   });
 
@@ -240,6 +254,7 @@ app.get('/api/whale', async (req, res) => {
     source: servedMode === 'live' ? 'coinmarketcap' : servedMode === 'keyless' ? 'coinmarketcap-keyless' : 'sample',
     credit_count: raw.status && raw.status.credit_count,
     ...(warning ? { warning } : {}),
+    ...staleFlag(raw),
     data: scoring.whaleRows(scoring.enrich(raw.data), { minTurnoverPct: minTurnover, limit }),
   });
 });
@@ -261,8 +276,9 @@ app.get('/api/compare', async (req, res) => {
   let rows;
   let servedMode = MODE;
   let warning;
+  let json;
   try {
-    const json = await cmc.getQuotes(symbols);
+    json = await cmc.getQuotes(symbols);
     rows = Object.values(json.data);
   } catch (err) {
     console.error(`[${MODE}:compare] ${err.message}`);
@@ -277,6 +293,7 @@ app.get('/api/compare', async (req, res) => {
     mode: servedMode,
     source: servedMode === 'live' ? 'coinmarketcap' : servedMode === 'keyless' ? 'coinmarketcap-keyless' : 'sample',
     ...(warning ? { warning } : {}),
+    ...(json ? staleFlag(json) : {}),
     data: scoring.enrich(ordered).map((c) => ({
       ...c,
       signal: signalGrade(c),
@@ -307,6 +324,7 @@ app.get('/api/trending', async (req, res) => {
       mode: MODE,
       source: MODE === 'live' ? 'coinmarketcap' : 'coinmarketcap-keyless',
       credit_count: (trending.status?.credit_count || 0) + (mostVisited.status?.credit_count || 0),
+      ...(cmc.isStale(trending) || cmc.isStale(mostVisited) ? { stale: true } : {}),
       data: { trending: trending.data, mostVisited: mostVisited.data },
     });
   } catch (err) {
@@ -363,10 +381,12 @@ app.get('/api/overview', async (req, res) => {
   ]);
   const data = {};
   const sources = {};
+  const staleParts = [];
   let realParts = 0;
   for (const p of parts) {
     data[p.key] = p.data;
     sources[p.key] = p.source;
+    if (p.stale) staleParts.push(p.key);
     if (p.source !== 'sample') realParts += 1;
   }
   const mode =
@@ -375,6 +395,7 @@ app.get('/api/overview', async (req, res) => {
     mode,
     source: realParts === 3 ? (MODE === 'live' ? 'coinmarketcap' : 'coinmarketcap-keyless') : realParts === 0 ? 'sample' : 'mixed',
     sources,
+    ...(staleParts.length ? { stale: true, staleParts } : {}),
     ...(realParts > 0 && realParts < 3
       ? { warning: 'Some overview panels fell back to labelled sample data (keyless quota or key-only endpoint).' }
       : {}),
@@ -384,7 +405,7 @@ app.get('/api/overview', async (req, res) => {
   async function part(key, liveFn, demoValue) {
     try {
       const json = await liveFn();
-      return { key, data: json.data, source: MODE === 'live' ? 'coinmarketcap' : 'coinmarketcap-keyless' };
+      return { key, data: json.data, source: MODE === 'live' ? 'coinmarketcap' : 'coinmarketcap-keyless', stale: cmc.isStale(json) };
     } catch (err) {
       console.error(`[${MODE}:overview:${key}] ${err.message}`);
       return { key, data: demoValue, source: 'sample' };
@@ -403,7 +424,7 @@ app.get('/api/quotes', async (req, res) => {
 
   try {
     const json = await cmc.getQuotes(symbols);
-    return res.json({ mode: MODE, source: MODE === 'live' ? 'coinmarketcap' : 'coinmarketcap-keyless', data: Object.values(json.data) });
+    return res.json({ mode: MODE, source: MODE === 'live' ? 'coinmarketcap' : 'coinmarketcap-keyless', ...staleFlag(json), data: Object.values(json.data) });
   } catch (err) {
     console.error(`[${MODE}:quotes] ${err.message}`);
     return res.json({ mode: 'demo', source: 'sample', warning: err.message, data: demoQuotes(symbols) });

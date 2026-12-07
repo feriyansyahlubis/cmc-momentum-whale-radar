@@ -220,12 +220,18 @@ curl -s "https://pro-api.coinmarketcap.com/v1/cryptocurrency/trending/gainers-lo
 | fear-and-greed/latest | 1 |
 | altcoin-season-index/latest | 1 |
 | quotes/latest (watchlist, only when non-empty) | 1 |
-| **Total per 15 s refresh cycle** | **~6–7** |
+| **Total per cold-cache refresh cycle** | **~6–7** |
 
-With the 15-second server-side cache, a single user costs ≈ 24 credits/min
-worst case — far below the free Basic plan (15,000/month) and the hackathon
-Startup tier (450,000/month). Fear & Greed / Altcoin Season are cached for
-15 minutes because CMC itself only updates them every 15 minutes.
+With the 60 s fast / 5 min medium server-side cache (raised from 15 s on
+7 Dec 2026 after live 1008 rate-limit errors), a single user costs
+≈ 4 credits/min steady-state (≈ 6 with a watchlist + compare active) —
+far below the free Basic plan (15,000/month) and the hackathon Startup
+tier (450,000/month), and below the Basic per-minute rate limit even with
+several concurrent visitors (the server also enforces a 20 calls/min
+budget, dedupes identical concurrent calls, and serves stale cached data
+labelled `stale: true` during a 1008 cooldown instead of retrying into
+the limit). Fear & Greed / Altcoin Season are cached for 15 minutes
+because CMC itself only updates them every 15 minutes.
 
 ## 5. Demo mode
 

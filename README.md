@@ -88,7 +88,7 @@ curl -s http://localhost:3000/api/key-info   # plan + credits used/left
 ```
 Browser ──► Express server (server.js) ──► CoinMarketCap API
   │              │  /api/* proxy routes        │  X-CMC_PRO_API_KEY header (live)
-  │              │  15 s in-memory cache       │  or keyless public API (no key)
+  │              │  60 s / 5 min in-memory cache       │  or keyless public API (no key)
   │              ▼                             ▼
   │         Demo fallback (src/demo-data.js) when a call fails
   ▼
@@ -97,13 +97,21 @@ public/index.html + app.js + styles.css (no framework, no build step)
 
 - **The API key never reaches the browser.** All CMC calls go through the
   server-side proxy (`src/cmc.js`); the frontend only calls `/api/*`.
-- **15-second cache** per endpoint keeps the dashboard live while staying far
-  below rate limits. Fear & Greed / Altcoin Season are cached 15 minutes
-  because CMC itself updates them only every 15 minutes.
-- **One dashboard refresh ≈ 6–7 CMC credits** (see `docs/API_PROOF.md`).
-  In keyless mode the same refresh costs **0 of your credits** (shared
-  anonymous quota) — but the quota can be exhausted on a busy egress IP, in
-  which case that route falls back to labelled sample data.
+- **Server-side cache + rate budget** keep the dashboard live while staying
+  far below the Basic plan's per-minute rate limit (live 1008 errors on
+  7 Dec 2026 were fixed by raising the fast TTL from 15 s to 60 s):
+  fast endpoints (listings/movers/quotes/new-listings) are cached 60 s,
+  global-metrics/trending/key-info 5 min, Fear & Greed / Altcoin Season
+  15 min (CMC itself updates them only every 15 minutes). On top of the
+  cache, identical concurrent calls are deduped (single-flight), the server
+  makes at most 20 CMC calls/min, and a 1008 rate-limit error serves the
+  last good value labelled `stale: true` instead of flipping a panel to
+  sample data. One visitor now costs ≈ 4 CMC calls/min steady-state
+  (≈ 6 with a watchlist + compare active).
+- **One dashboard refresh ≈ 6–7 CMC credits at most** (cold cache; see
+  `docs/API_PROOF.md`). In keyless mode the same refresh costs **0 of your
+  credits** (shared anonymous quota) — but the quota can be exhausted on a
+  busy egress IP, in which case that route falls back to labelled sample data.
 - **Tests:** `npm test` — unit tests for the scoring math, keyless client
   behaviour (stubbed fetch), and an end-to-end smoke test that boots the real
   server and asserts every `/api/*` route answers 200. No extra dependencies
@@ -264,7 +272,7 @@ Every `/api/*` response includes `"mode": "live" | "keyless" | "mixed" | "demo"`
 cmc-momentum-whale-radar/
 ├── server.js            # Express server + /api/* proxy + routes
 ├── src/
-│   ├── cmc.js           # CMC client (key / keyless / demo, 15 s cache, call log, 10 endpoints)
+│   ├── cmc.js           # CMC client (key / keyless / demo, 60 s / 5 min cache, 20/min budget, call log, 10 endpoints)
 │   ├── scoring.js       # Pure scoring math (spike, momentum 0–100, whale flow) — unit-tested
 │   ├── signal-grade.js  # Signal grade (4-factor) + flow tier — unit-tested
 │   ├── whale.js         # DeFiLlama /cexs net CEX flows (no key)
