@@ -21,7 +21,46 @@ const res = await fetch('https://pro-api.coinmarketcap.com/v3/cryptocurrency/lis
 const json = await res.json(); // { status: {...}, data: [...] }
 ```
 
-The same pattern is used for all 8 endpoints (see README § "Endpoints used").
+The same pattern is used for all 10 endpoints (see README § "Endpoints used").
+
+### `GET /v1/cryptocurrency/trending/latest` + `GET /v1/cryptocurrency/trending/most-visited` (Trending Now / Most Visited)
+
+Same `data[]` item shape as listings/latest (id, name, symbol, cmc_rank,
+quote.USD). Both are **key-only** — in keyless/demo mode the route falls
+back to labelled sample data. Verify the live `credit_count` via
+`/api/usage` with a real key; do not take the number below as measured.
+
+```json
+{
+  "status": { "timestamp": "...", "error_code": 0, "credit_count": 1 },
+  "data": [
+    { "id": 29210, "name": "Aster", "symbol": "ASTER", "cmc_rank": 20, "quote": { "USD": { "...": "..." } } }
+  ]
+}
+```
+
+### Public feeds (no key) — Whale Flows + Smart Money
+
+**DeFiLlama `GET https://api.llama.fi/cexs`** — verified live 7 Dec 2026
+(no key). Response shape (trimmed): a top-level `cexs` array, one entry
+per exchange.
+
+```json
+{
+  "cexs": [
+    { "name": "Binance", "inflows_24h": -14471095294, "currentTvl": 81464553092, "spotVolume": 9035870921 }
+  ]
+}
+```
+
+The module (`src/whale.js`) sums `inflows_24h` across all exchanges for
+the aggregate bias and keeps the top 8 by |inflow|.
+
+**Binance Web3 public smart-money feed** — verified live 7 Dec 2026
+(no key). POST to
+`https://web3.binance.com/bapi/defi/v1/public/wallet-direct/buw/wallet/web/signal/smart-money/ai`
+returns signal rows (token, chain, direction, smartMoneyCount, trigger
+price, exitRate). At the check, 14 signals were returned, 0 active.
 
 ## 2. Real response shapes (from CMC documentation)
 

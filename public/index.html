@@ -81,6 +81,24 @@
     </div>
   </section>
 
+  <!-- ============ TRENDING ============ -->
+  <section class="grid-2">
+    <div class="panel">
+      <h2>🔥 Trending Now <span class="muted small">most-searched on CMC</span></h2>
+      <table class="tbl" id="trendingTbl">
+        <thead><tr><th>#</th><th>Asset</th><th>Price</th><th>24h</th><th>7d</th><th>Vol 24h</th></tr></thead>
+        <tbody><tr><td colspan="6" class="muted">Loading…</td></tr></tbody>
+      </table>
+    </div>
+    <div class="panel">
+      <h2>👀 Most Visited <span class="muted small">most-viewed on CMC</span></h2>
+      <table class="tbl" id="visitedTbl">
+        <thead><tr><th>#</th><th>Asset</th><th>Price</th><th>24h</th><th>7d</th><th>Vol 24h</th></tr></thead>
+        <tbody><tr><td colspan="6" class="muted">Loading…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
   <!-- ============ VOLUME SPIKE SCREENER ============ -->
   <section class="panel" id="screenerPanel">
     <div class="panel-head">
@@ -102,8 +120,8 @@
     </div>
     <div class="table-wrap">
       <table class="tbl" id="screenerTbl">
-        <thead><tr><th>#</th><th>Asset</th><th>Price</th><th>1h</th><th>24h</th><th>7d</th><th>Vol 24h</th><th>Vol Δ24h</th><th>Turnover</th><th>Spike score</th><th>Momentum</th><th></th></tr></thead>
-        <tbody><tr><td colspan="12" class="muted">Loading…</td></tr></tbody>
+        <thead><tr><th>#</th><th>Asset</th><th>Price</th><th>1h</th><th>24h</th><th>7d</th><th>Vol 24h</th><th>Vol Δ24h</th><th>Turnover</th><th>Spike score</th><th>Signal</th><th>Flow</th><th>Momentum</th><th></th></tr></thead>
+        <tbody><tr><td colspan="14" class="muted">Loading…</td></tr></tbody>
       </table>
     </div>
     <p class="muted small" id="screenerCount"></p>
@@ -160,6 +178,30 @@
       <h3>🔔 Alert log</h3>
       <ul id="alertLog" class="alert-log"><li class="muted">No alerts yet. Alerts fire when a watched coin moves ≥ your threshold in 1 hour.</li></ul>
       <button id="clearAlerts" class="btn small">Clear log</button>
+    </div>
+  </section>
+
+  <!-- ============ WHALE FLOWS + SMART MONEY ============ -->
+  <section class="grid-2">
+    <div class="panel" id="whaleFlowsPanel">
+      <h2>🐋 Whale Flows <span class="muted small">net CEX flows, 24h · DeFiLlama</span></h2>
+      <p class="muted small" id="whaleBias">Loading…</p>
+      <table class="tbl" id="whaleFlowsTbl">
+        <thead><tr><th>Exchange</th><th>Net flow 24h</th><th>TVL</th><th>Reading</th></tr></thead>
+        <tbody><tr><td colspan="4" class="muted">Loading…</td></tr></tbody>
+      </table>
+      <p class="muted small">Positive = net deposits into exchanges (sell pressure) · Negative = net
+      withdrawals (accumulation bias). Whale flow is confirmation only — never a standalone signal.</p>
+    </div>
+    <div class="panel" id="smartMoneyPanel">
+      <h2>⚡ Smart Money Signals <span class="muted small">BSC + Solana · Binance Web3</span></h2>
+      <p class="muted small" id="smCount">Loading…</p>
+      <table class="tbl" id="smTbl">
+        <thead><tr><th>Token</th><th>Dir</th><th>Wallets</th><th>Trigger</th><th>Now</th><th>Max gain</th><th>Exited</th><th>Status</th></tr></thead>
+        <tbody><tr><td colspan="8" class="muted">Loading…</td></tr></tbody>
+      </table>
+      <p class="muted small">Active signals first. High “Exited” % means smart money already left —
+      the opportunity may have passed. Not financial advice.</p>
     </div>
   </section>
 

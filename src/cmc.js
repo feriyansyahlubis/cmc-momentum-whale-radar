@@ -9,7 +9,7 @@
  * Docs: https://coinmarketcap.com/api/documentation/v1/
  *
  * THREE DATA MODES (see README):
- *   LIVE    — CMC_API_KEY is set. Full Pro API, all 8 endpoints.
+ *   LIVE    — CMC_API_KEY is set. Full Pro API, all 10 endpoints.
  *   KEYLESS — no key. CMC's official keyless public API
  *             (https://pro-api.coinmarketcap.com/public-api/...) serves REAL
  *             live data for a subset of endpoints, on a shared anonymous
@@ -30,6 +30,8 @@
  *   /v3/cryptocurrency/listings/latest          — ranked listings (screener source) [keyless OK]
  *   /v3/cryptocurrency/quotes/latest            — quotes for watchlist symbols [key only]
  *   /v1/cryptocurrency/listings/new             — newly listed cryptocurrencies [key only]
+ *   /v1/cryptocurrency/trending/latest          — trending now (most-searched) [key only]
+ *   /v1/cryptocurrency/trending/most-visited    — most-visited coins [key only]
  *   /v1/global-metrics/quotes/latest            — total market cap, BTC/ETH dominance [keyless OK]
  *   /v3/fear-and-greed/latest                   — Fear & Greed Index (0-100) [keyless OK]
  *   /v1/altcoin-season-index/latest             — Altcoin Season Index (0-100) [keyless OK]
@@ -228,6 +230,24 @@ function getNewListings(limit = 20) {
   );
 }
 
+/**
+ * Trending now (crypto-market-rank technique: a second, attention-based
+ * rank board next to the price-based movers board). Same coin shape as
+ * listings/latest, so the UI reuses the mover row renderer.
+ * Key-only until verified keyless (see note above).
+ */
+function getTrending(limit = 10) {
+  return cached(`trending:${limit}`, TTL_MED, () =>
+    transport('/v1/cryptocurrency/trending/latest', { start: 1, limit, sort_dir: 'desc' }, false)
+  );
+}
+
+function getMostVisited(limit = 10) {
+  return cached(`mostvisited:${limit}`, TTL_MED, () =>
+    transport('/v1/cryptocurrency/trending/most-visited', { start: 1, limit }, false)
+  );
+}
+
 function getGlobalMetrics() {
   return cached('global', TTL_MED, () =>
     transport('/v1/global-metrics/quotes/latest', { convert: 'USD' }, true)
@@ -258,6 +278,8 @@ module.exports = {
   getListings,
   getQuotes,
   getNewListings,
+  getTrending,
+  getMostVisited,
   getGlobalMetrics,
   getFearGreed,
   getAltcoinSeason,

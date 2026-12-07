@@ -27,6 +27,9 @@ const path = require('path');
 const cmc = require('./src/cmc');
 const demo = require('./src/demo-data');
 const scoring = require('./src/scoring');
+const { signalGrade, flowTier } = require('./src/signal-grade');
+const whale = require('./src/whale');
+const smartMoney = require('./src/smart-money');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -94,10 +97,16 @@ app.get('/api/status', (req, res) => {
       'GET /v3/cryptocurrency/listings/latest',
       'GET /v3/cryptocurrency/quotes/latest',
       'GET /v1/cryptocurrency/listings/new',
+      'GET /v1/cryptocurrency/trending/latest',
+      'GET /v1/cryptocurrency/trending/most-visited',
       'GET /v1/global-metrics/quotes/latest',
       'GET /v3/fear-and-greed/latest',
       'GET /v1/altcoin-season-index/latest',
       'GET /v1/key/info',
+    ],
+    publicFeeds: [
+      'GET https://api.llama.fi/cexs (DeFiLlama, no key)',
+      'POST https://web3.binance.com/bapi/defi/v1/public/wallet-direct/buw/wallet/web/signal/smart-money/ai (Binance Web3 public, no key)',
     ],
     keylessEndpoints: [
       'GET /v3/cryptocurrency/listings/latest',
@@ -180,7 +189,13 @@ app.get('/api/screener', async (req, res) => {
   });
 
   function filterScreener(listings) {
-    const enriched = scoring.enrich(listings).filter((c) => {
+    const enriched = scoring.enrich(listings)
+      .map((c) => ({
+        ...c,
+        signal: signalGrade(c),
+        flow: flowTier(c.spike.turnover_pct, c.quote.USD.volume_change_24h),
+      }))
+      .filter((c) => {
       const u = c.quote.USD;
       if (u.percent_change_24h < minChange) return false;
       if (u.volume_24h < minVolume) return false;
@@ -256,7 +271,11 @@ app.get('/api/compare', async (req, res) => {
     mode: servedMode,
     source: servedMode === 'live' ? 'coinmarketcap' : servedMode === 'keyless' ? 'coinmarketcap-keyless' : 'sample',
     ...(warning ? { warning } : {}),
-    data: scoring.enrich(ordered),
+    data: scoring.enrich(ordered).map((c) => ({
+      ...c,
+      signal: signalGrade(c),
+      flow: flowTier(c.spike.turnover_pct, c.quote.USD.volume_change_24h),
+    })),
   });
 });
 
@@ -269,6 +288,58 @@ app.get('/api/new-listings', (req, res) =>
     'new-listings'
   )
 );
+
+/** Trending now + most-visited, from /v1/cryptocurrency/trending/* (key only). */
+app.get('/api/trending', async (req, res) => {
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 10, 1), 20);
+  try {
+    const [trending, mostVisited] = await Promise.all([
+      cmc.getTrending(limit),
+      cmc.getMostVisited(limit),
+    ]);
+    return res.json({
+      mode: MODE,
+      source: MODE === 'live' ? 'coinmarketcap' : 'coinmarketcap-keyless',
+      credit_count: (trending.status?.credit_count || 0) + (mostVisited.status?.credit_count || 0),
+      data: { trending: trending.data, mostVisited: mostVisited.data },
+    });
+  } catch (err) {
+    console.error(`[${MODE}:trending] ${err.message}`);
+    return res.json({ mode: 'demo', source: 'sample', warning: err.message, data: { trending: demo.TRENDING.data, mostVisited: demo.MOST_VISITED.data } });
+  }
+});
+
+/**
+ * Whale Flows — net CEX flows 24h (DeFiLlama, FREE public API, no key).
+ * Works in every mode; labelled with its own source. On fetch failure,
+ * falls back to labelled sample data. Interpretation (arkham-whale-flows
+ * skill): net deposits = sell pressure, net withdrawals = accumulation
+ * bias; flow is confirmation only, never a standalone signal.
+ */
+app.get('/api/whale-flows', async (req, res) => {
+  try {
+    const data = await whale.getWhaleFlows();
+    return res.json({ mode: MODE, source: 'defillama', data });
+  } catch (err) {
+    console.error(`[whale-flows] ${err.message}`);
+    return res.json({ mode: 'demo', source: 'sample', warning: `DeFiLlama feed failed (${err.message}); showing clearly-labelled sample data.`, data: demo.WHALE_FLOWS });
+  }
+});
+
+/**
+ * Smart-money signals — Binance Web3 public feed (no key), BSC + Solana.
+ * Active signals first; stale ones only fill the list and stay labelled.
+ * On failure, labelled sample data (never presented as live).
+ */
+app.get('/api/smart-money', async (req, res) => {
+  try {
+    const data = await smartMoney.getSmartMoney();
+    return res.json({ mode: MODE, source: 'binance-web3-public', data });
+  } catch (err) {
+    console.error(`[smart-money] ${err.message}`);
+    return res.json({ mode: 'demo', source: 'sample', warning: `Smart-money feed failed (${err.message}); showing clearly-labelled sample data.`, data: demo.SMART_MONEY });
+  }
+});
 
 /**
  * Market overview: global metrics + fear & greed + altcoin season.
@@ -342,19 +413,26 @@ app.get('/api/key-info', (req, res) =>
 app.get('/api/export.csv', async (req, res) => {
   const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 100, 10), 200);
   let rows;
+  const withGrades = (list) =>
+    scoring.enrich(list).map((c) => ({
+      ...c,
+      signal: signalGrade(c),
+      flow: flowTier(c.spike.turnover_pct, c.quote.USD.volume_change_24h),
+    }));
   try {
     const raw = await cmc.getListings(limit, 'market_cap');
-    rows = scoring.enrich(raw.data).sort((a, b) => b.spike.score - a.spike.score);
+    rows = withGrades(raw.data).sort((a, b) => b.spike.score - a.spike.score);
   } catch (err) {
-    rows = scoring.enrich(demo.LISTINGS.slice(0, limit)).sort((a, b) => b.spike.score - a.spike.score);
+    rows = withGrades(demo.LISTINGS.slice(0, limit)).sort((a, b) => b.spike.score - a.spike.score);
   }
-  const header = 'rank,symbol,name,price_usd,market_cap_usd,volume_24h_usd,volume_change_24h_pct,turnover_pct,spike_score,momentum_score,change_1h_pct,change_24h_pct,change_7d_pct\n';
+  const header = 'rank,symbol,name,price_usd,market_cap_usd,volume_24h_usd,volume_change_24h_pct,turnover_pct,spike_score,momentum_score,signal_label,signal_direction,signal_factors,signal_status,flow_level,change_1h_pct,change_24h_pct,change_7d_pct\n';
   const lines = rows.map((c) => {
     const u = c.quote.USD;
     return [
       c.cmc_rank, c.symbol, `"${c.name.replace(/"/g, '""')}"`,
       u.price, u.market_cap, u.volume_24h, u.volume_change_24h,
       c.spike.turnover_pct, c.spike.score, c.momentum,
+      c.signal.label, c.signal.direction, c.signal.factors, c.signal.status, c.flow.level,
       u.percent_change_1h, u.percent_change_24h, u.percent_change_7d,
     ].join(',');
   });
@@ -371,5 +449,5 @@ app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.ht
 app.listen(PORT, () => {
   console.log(`\n  CMC Momentum & Whale Radar — http://localhost:${PORT}`);
   console.log(`  Mode: ${MODE.toUpperCase()}${MODE === 'live' ? ' (CoinMarketCap API, key)' : MODE === 'keyless' ? ' (CoinMarketCap keyless public API where available; sample data where a key is required)' : ' (set CMC_API_KEY for live CoinMarketCap data)'}`);
-  console.log(`  Refresh: every 15s | Endpoints: /api/status /api/usage /api/movers /api/screener /api/whale /api/compare /api/new-listings /api/overview /api/quotes /api/key-info /api/export.csv\n`);
+  console.log(`  Refresh: every 15s | Endpoints: /api/status /api/usage /api/movers /api/screener /api/whale /api/compare /api/new-listings /api/trending /api/whale-flows /api/smart-money /api/overview /api/quotes /api/key-info /api/export.csv\n`);
 });

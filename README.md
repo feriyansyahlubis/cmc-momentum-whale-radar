@@ -20,6 +20,9 @@ prices update every 15 s since Nov 2026):
 | 🚀 **Top Gainers / 📉 Top Losers** | Top 10 movers of the last 24 h, live |
 | 🌊 **Volume-Spike Screener** | Coins ranked by a transparent spike score — high 24 h volume vs. market cap + volume growth — plus a **Momentum Score 0–100** (percentile rank of 1h/24h/7d moves + volume change). Filter by min 24 h change, min volume, min turnover, or search; sort by spike / momentum / volume |
 | 🐋 **Whale Flow** | Biggest absolute money moving: top coins by 24 h volume among high-turnover coins (turnover ≥ 2%) |
+| 🔥 **Trending Now / 👀 Most Visited** | Attention board next to the price board: most-searched and most-viewed coins on CMC (key only; sample fallback) |
+| 🐋 **Whale Flows (CEX)** | Net exchange flows 24 h per CEX from DeFiLlama (free, no key) — aggregate bias (accumulation vs distribution) + per-exchange rows; confirmation only, never a standalone signal |
+| ⚡ **Smart Money Signals** | Binance Web3 public feed (no key), BSC + Solana — active signals first, with smart-money wallet count, trigger/now price, max gain and exit rate |
 | ⚖️ **Compare** | 2–4 assets side by side (price, 24h/7d, volume, turnover, momentum) |
 | 🆕 **New Listings Radar** | Freshly listed coins on CMC, with price & 24 h change |
 | 🌍 **Market Overview** | Total market cap, 24 h volume, BTC & ETH dominance, **Fear & Greed Index**, **Altcoin Season Index** — each panel labelled with its own data source |
@@ -31,7 +34,7 @@ prices update every 15 s since Nov 2026):
 
 | Mode | When | What the user sees |
 |---|---|---|
-| **LIVE** | `CMC_API_KEY` is set | Real CMC data, all 8 endpoints. Badge `● LIVE MODE` |
+| **LIVE** | `CMC_API_KEY` is set | Real CMC data, all 10 endpoints. Badge `● LIVE MODE` |
 | **KEYLESS** | No key (default) | **Real CMC data via the official keyless public API** for listings, global-metrics, fear-and-greed, altcoin-season. Endpoints that require a key (movers, new listings, watchlist quotes) fall back to clearly-labelled sample data. Badge `● LIVE · KEYLESS`. Verified live 7 Dec 2026 (see `docs/API_PROOF.md` §6 + `docs/evidence/`) |
 | **DEMO** | Keyless disabled (`CMC_KEYLESS=off`) or a call fails | Clearly-labelled sample data, banner + `mode:"demo"` in every response. Nothing is ever presented as live when it isn't. Per-panel sources: the overview labels each panel separately, so a mixed panel says so (`mode:"mixed"`) |
 
@@ -123,6 +126,8 @@ public/index.html + app.js + styles.css (no framework, no build step)
 | `GET /v3/cryptocurrency/listings/latest` | Volume-spike screener + Whale Flow (top 100 by market cap) | **Yes** |
 | `GET /v3/cryptocurrency/quotes/latest` | Watchlist quotes by symbol; Compare panel | No — key required |
 | `GET /v1/cryptocurrency/listings/new` | New listings radar | No — key required |
+| `GET /v1/cryptocurrency/trending/latest` | Trending Now (most-searched coins) | No — key required |
+| `GET /v1/cryptocurrency/trending/most-visited` | Most Visited coins | No — key required |
 | `GET /v1/global-metrics/quotes/latest` | Total market cap, volume, BTC/ETH dominance | **Yes** |
 | `GET /v3/fear-and-greed/latest` | Fear & Greed Index (0–100) | **Yes** |
 | `GET /v1/altcoin-season-index/latest` | Altcoin Season Index (0–100) | **Yes** |
@@ -131,6 +136,13 @@ public/index.html + app.js + styles.css (no framework, no build step)
 Base URL: `https://pro-api.coinmarketcap.com` · Auth: `X-CMC_PRO_API_KEY` header.
 Full proof — code snippet + real response shapes + credit math — is in
 [`docs/API_PROOF.md`](docs/API_PROOF.md).
+
+### Public feeds (no key)
+
+| Feed | Used for |
+|---|---|
+| `GET https://api.llama.fi/cexs` (DeFiLlama) | Whale Flows — net CEX inflows 24 h per exchange |
+| `POST https://web3.binance.com/bapi/defi/v1/public/wallet-direct/buw/wallet/web/signal/smart-money/ai` (Binance Web3 public) | Smart Money Signals (BSC + Solana) |
 
 ## Screener math (transparent, no black box)
 
@@ -163,6 +175,27 @@ Implemented in `src/scoring.js` (`momentumScore`), unit-tested in
 turnover ≥ 2% — the biggest money actually moving, not just the biggest
 percentage movers. Implemented in `src/scoring.js` (`whaleRows`).
 
+## Momentum, signals & whale flow (how the grades work)
+
+- **Percentile momentum (0–100)** — see the formula above (`src/scoring.js`).
+- **`signalGrade` (4-factor rule, `src/signal-grade.js`):** a coin scores one
+  confirming factor for each of 1h > 0, 24h > 0, 7d > 0, volume change 24h > 0.
+  Direction: `buy` when ≥ 3 factors are up and 24h is positive; `sell` when
+  ≤ 1 factor is up and 24h is negative; otherwise `neutral`. Status is
+  `active` while the 1h move agrees with the 24h move, `fading` when it
+  diverges (the move may already be over). Labels: `▲▲ STRONG` (4/4 buy),
+  `▲ BUILDING`, `▼ COOLING`, `▼▼ WEAK` (0/4 sell), `— MIXED`.
+- **`flowTier` thresholds (`src/signal-grade.js`):** `Heavy flow` when
+  turnover ≥ 100% of market cap with rising volume; `Elevated` ≥ 20%;
+  `Normal` ≥ 5%; otherwise `Quiet`. A label, not a signal.
+- **CEX inflow interpretation (Whale Flows panel, DeFiLlama `/cexs`):**
+  positive net flow = net deposits into exchanges (sell pressure);
+  negative = net withdrawals (accumulation bias). Whale flow is
+  **confirmation only** — it never by itself produces a buy/sell call.
+- **Smart-money signals (Binance Web3 public feed):** active signals first;
+  a high `exitRate` means smart money has already left — the opportunity
+  may have passed. Not financial advice.
+
 ## API routes (this server)
 
 | Route | Description |
@@ -175,6 +208,9 @@ percentage movers. Implemented in `src/scoring.js` (`whaleRows`).
 | `GET /api/whale?limit=10&minTurnover=2` | Whale Flow — top coins by absolute volume among high-turnover coins |
 | `GET /api/compare?symbols=BTC,ETH,SOL` | 2–4 assets side by side (with `spike` + `momentum`) |
 | `GET /api/new-listings` | New listings |
+| `GET /api/trending?limit=10` | Trending Now + Most Visited (`{ trending[], mostVisited[] }`) |
+| `GET /api/whale-flows` | Net CEX flows 24 h (DeFiLlama) — aggregate bias + per-exchange rows |
+| `GET /api/smart-money` | Smart-money signals, BSC + Solana (Binance Web3 public) |
 | `GET /api/quotes?symbols=BTC,ETH` | Watchlist quotes |
 | `GET /api/key-info` | Plan + credit usage |
 | `GET /api/export.csv?limit=100` | CSV download of the screener |
@@ -228,10 +264,14 @@ Every `/api/*` response includes `"mode": "live" | "keyless" | "mixed" | "demo"`
 cmc-momentum-whale-radar/
 ├── server.js            # Express server + /api/* proxy + routes
 ├── src/
-│   ├── cmc.js           # CMC client (key / keyless / demo, 15 s cache, call log, 8 endpoints)
+│   ├── cmc.js           # CMC client (key / keyless / demo, 15 s cache, call log, 10 endpoints)
 │   ├── scoring.js       # Pure scoring math (spike, momentum 0–100, whale flow) — unit-tested
+│   ├── signal-grade.js  # Signal grade (4-factor) + flow tier — unit-tested
+│   ├── whale.js         # DeFiLlama /cexs net CEX flows (no key)
+│   ├── smart-money.js   # Binance Web3 public smart-money feed (no key)
 │   └── demo-data.js     # Clearly-labelled SAMPLE data (demo fallback only)
 ├── test/                # node:test suite — `npm test` (scoring, keyless client, server smoke)
+│   └── verify-skill-application.mjs  # 12 checks for the signal/whale/smart-money modules
 ├── public/
 │   ├── index.html       # Dashboard
 │   ├── app.js           # Fetch, 15 s refresh, watchlist/alerts (localStorage), CSV, compare

@@ -196,6 +196,49 @@ const KEY_INFO = {
   },
 };
 
+// Trending / most-visited samples: reuse LISTINGS rows (same CMC coin shape).
+const bySymbol = Object.fromEntries(LISTINGS.map((c) => [c.symbol, c]));
+const TRENDING = {
+  status: { timestamp: '2026-12-07T02:00:00.000Z', error_code: 0, error_message: null, elapsed: 2, credit_count: 1, notice: 'DEMO MODE — sample data' },
+  data: ['ASTER', 'MYX', 'M', 'VIRTUAL', 'ZORA', 'PENGU', 'SUI', 'ZEC', 'AAVE', 'NEAR'].map((s) => bySymbol[s]).filter(Boolean),
+};
+const MOST_VISITED = {
+  status: TRENDING.status,
+  data: ['BTC', 'ETH', 'SOL', 'XRP', 'ZEC', 'DOGE', 'BNB', 'ASTER', 'SUI', 'LINK'].map((s) => bySymbol[s]).filter(Boolean),
+};
+
+// Whale-flows sample: mirrors src/whale.js output shape (DeFiLlama /cexs).
+// Binance figure below is the real value observed 7 Dec 2026 (~-$14.47B);
+// the rest are illustrative samples.
+const WHALE_FLOWS = {
+  asOf: '2026-12-07T02:00:00.000Z',
+  totalInflows24h: -14750000000,
+  bias: 'ACCUMULATION',
+  biasStrength: 'strong',
+  exchanges: [
+    { name: 'Binance', inflows_24h: -14471095294, currentTvl: 81464553092, spotVolume: 9035870921, interpretation: 'accumulation' },
+    { name: 'Coinbase', inflows_24h: 412000000, currentTvl: 32100000000, spotVolume: 2100000000, interpretation: 'sell-pressure' },
+    { name: 'OKX', inflows_24h: -380000000, currentTvl: 19800000000, spotVolume: 1700000000, interpretation: 'accumulation' },
+    { name: 'Bybit', inflows_24h: 210000000, currentTvl: 12400000000, spotVolume: 1500000000, interpretation: 'sell-pressure' },
+    { name: 'Kraken', inflows_24h: -95000000, currentTvl: 9800000000, spotVolume: 640000000, interpretation: 'accumulation' },
+    { name: 'Bitfinex', inflows_24h: 61000000, currentTvl: 5100000000, spotVolume: 320000000, interpretation: 'sell-pressure' },
+    { name: 'Upbit', inflows_24h: -48000000, currentTvl: 4300000000, spotVolume: 510000000, interpretation: 'accumulation' },
+    { name: 'HTX', inflows_24h: 35000000, currentTvl: 3900000000, spotVolume: 410000000, interpretation: 'sell-pressure' },
+  ],
+  note: 'DEMO MODE — sample data. Net CEX flow (DeFiLlama, 24h). Positive = net deposits into exchanges (sell pressure); negative = net withdrawals (accumulation bias). Whale flow is confirmation only — not a standalone signal.',
+};
+
+// Smart-money sample: mirrors src/smart-money.js normalize() output.
+const SMART_MONEY = {
+  asOf: '2026-12-07T02:00:00.000Z',
+  activeCount: 1,
+  signals: [
+    { token: 'ASTER', chain: 'BSC', chainId: '56', contractAddress: '0x0000000000000000000000000000000000000000', direction: 'buy', smartMoneyCount: 12, signalCount: 5, triggerPrice: 0.82, currentPrice: 0.94, maxGainPct: 14.6, exitRate: 22, status: 'active', triggerTime: '2026-12-07T00:30:00.000Z', isAlpha: false },
+    { token: 'MYX', chain: 'BSC', chainId: '56', contractAddress: '0x0000000000000000000000000000000000000000', direction: 'buy', smartMoneyCount: 9, signalCount: 3, triggerPrice: 7.40, currentPrice: 8.12, maxGainPct: 9.7, exitRate: 61, status: 'timeout', triggerTime: '2026-12-06T22:10:00.000Z', isAlpha: false },
+    { token: 'PUMP', chain: 'Solana', chainId: 'CT_501', contractAddress: '0x0000000000000000000000000000000000000000', direction: 'sell', smartMoneyCount: 7, signalCount: 2, triggerPrice: 0.0044, currentPrice: 0.00412, maxGainPct: 6.4, exitRate: 45, status: 'active', triggerTime: '2026-12-07T01:05:00.000Z', isAlpha: false },
+  ],
+};
+
 module.exports = {
   LISTINGS,
   MOVERS,
@@ -204,4 +247,8 @@ module.exports = {
   FEAR_GREED,
   ALTCOIN_SEASON,
   KEY_INFO,
+  TRENDING,
+  MOST_VISITED,
+  WHALE_FLOWS,
+  SMART_MONEY,
 };
