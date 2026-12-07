@@ -1,0 +1,13 @@
+# Render one-click deploy (https://render.com) — free tier is enough for the demo.
+# Set CMC_API_KEY in the Render dashboard (Environment), never in this file.
+services:
+  - type: web
+    name: cmc-momentum-whale-radar
+    env: node
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: NODE_VERSION
+        value: 20
+      # - key: CMC_API_KEY
+      #   sync: false   # add in the dashboard for full live mode

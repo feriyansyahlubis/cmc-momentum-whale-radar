@@ -35,12 +35,28 @@ async function getJSON(url) {
 }
 
 function setMode(mode, warning) {
+  // A route can report a *lower* mode than the server default (fallback to
+  // demo sample data); never let one route downgrade the global badge below
+  // the server mode, except when the server itself is demo. The badge shows
+  // the best mode any route achieved this cycle; per-panel sources say more.
+  const rank = { live: 3, keyless: 2, mixed: 1, demo: 0 };
+  if ((rank[mode] ?? 0) < (rank[state.mode] ?? 0) && state.mode !== 'demo') {
+    if (warning) console.warn(warning);
+    return;
+  }
   state.mode = mode;
   const badge = $('modeBadge');
-  badge.textContent = mode === 'live' ? '● LIVE MODE' : 'DEMO MODE';
+  const labels = {
+    live: '● LIVE MODE',
+    keyless: '● LIVE · KEYLESS',
+    mixed: '◐ MIXED (part live, part sample)',
+    demo: 'DEMO MODE',
+  };
+  badge.textContent = labels[mode] || mode.toUpperCase();
   badge.className = 'badge ' + mode;
   $('demoBanner').hidden = mode !== 'demo';
   $('liveBanner').hidden = mode !== 'live';
+  $('keylessBanner').hidden = !(mode === 'keyless' || mode === 'mixed');
   if (warning) console.warn(warning);
 }
 
@@ -54,7 +70,7 @@ async function loadStatus() {
 
 async function loadOverview() {
   try {
-    const { mode, data, warning } = await getJSON('/api/overview');
+    const { mode, data, warning, sources } = await getJSON('/api/overview');
     setMode(mode, warning);
     const g = data.global, fg = data.fearGreed, alt = data.altcoinSeason;
     const q = (g.quote && g.quote.USD) || {};
@@ -70,12 +86,16 @@ async function loadOverview() {
     $('fgBar').style.width = `${fg.value}%`;
     $('fgMarker').style.left = `calc(${fg.value}% - 1px)`;
     $('fgLabel').textContent = `0 = Extreme Fear · 100 = Extreme Greed · updated ${fmtTime(fg.update_time || fg.timestamp)}`;
-    const altIdx = alt.index ?? alt.value ?? 0;
+    const altIdx = alt.index ?? alt.altcoin_index ?? alt.value ?? 0;
     $('altValue').textContent = `${altIdx} — ${altIdx >= 75 ? 'Altcoin Season' : altIdx < 25 ? 'Bitcoin Season' : 'Neutral'}`;
     $('altBar').style.width = `${altIdx}%`;
     $('altMarker').style.left = `calc(${altIdx}% - 1px)`;
     $('altLabel').textContent = '≥75 Altcoin Season · <25 Bitcoin Season';
-    $('overviewSrc').textContent = mode === 'live' ? '(CoinMarketCap API)' : '(sample data)';
+    // Per-part provenance: each overview panel names its own source.
+    const srcLabel = (s) => (s === 'coinmarketcap' ? 'CMC API' : s === 'coinmarketcap-keyless' ? 'CMC keyless' : 'sample');
+    $('overviewSrc').textContent = sources
+      ? `(global: ${srcLabel(sources.global)} · F&G: ${srcLabel(sources.fearGreed)} · alt season: ${srcLabel(sources.altcoinSeason)})`
+      : mode === 'live' ? '(CoinMarketCap API)' : mode === 'keyless' ? '(CoinMarketCap keyless)' : '(sample data)';
   } catch (e) { console.error('overview', e); }
 }
 
@@ -104,8 +124,9 @@ async function loadScreener() {
       minVolume24h: $('fMinVolume').value || 0,
       minTurnover: $('fMinTurnover').value || 0,
       q: $('fSearch').value.trim(),
+      sort: $('fSort').value || 'spike',
     });
-    const { mode, data, warning } = await getJSON('/api/screener?' + params);
+    const { mode, data, warning, source } = await getJSON('/api/screener?' + params);
     setMode(mode, warning);
     state.screener = data;
     $('screenerTbl tbody').innerHTML = data.map((c) => {
@@ -118,10 +139,56 @@ async function loadScreener() {
         <td>${fmtBig(q.volume_24h)}</td><td>${fmtPct(q.volume_change_24h)}</td>
         <td>${c.spike.turnover_pct.toFixed(2)}%</td>
         <td><strong>${c.spike.score.toFixed(1)}</strong></td>
+        <td><span class="sig-${c.signal.direction}">${esc(c.signal.label)}</span> <span class="muted small">${c.signal.factors}/4</span></td>
+        <td>${esc(c.flow.label)}</td>
+        <td><strong>${(c.momentum ?? 50).toFixed(0)}</strong></td>
         <td><button class="btn small" data-watch="${esc(c.symbol)}" ${watched ? 'disabled' : ''}>${watched ? '✓ Watching' : '+ Watch'}</button></td></tr>`;
-    }).join('') || '<tr><td colspan="11" class="muted">No coins match these filters.</td></tr>';
-    $('screenerCount').textContent = `${data.length} coins match · sorted by spike score (desc) · source: ${mode === 'live' ? 'CoinMarketCap /v3/cryptocurrency/listings/latest' : 'sample data'}`;
+    }).join('') || '<tr><td colspan="14" class="muted">No coins match these filters.</td></tr>';
+    const srcName = source === 'coinmarketcap' ? 'CoinMarketCap /v3/cryptocurrency/listings/latest' : source === 'coinmarketcap-keyless' ? 'CoinMarketCap keyless /v3/cryptocurrency/listings/latest' : 'sample data';
+    $('screenerCount').textContent = `${data.length} coins match · sorted by ${$('fSort').value || 'spike'} (desc) · source: ${srcName}`;
   } catch (e) { console.error('screener', e); }
+}
+
+async function loadWhale() {
+  try {
+    const { mode, data, warning, source } = await getJSON('/api/whale?limit=10&minTurnover=2');
+    setMode(mode, warning);
+    $('whaleTbl tbody').innerHTML = data.map((c) => {
+      const q = c.quote.USD;
+      return `<tr><td><span class="sym">${esc(c.symbol)}</span><span class="name">${esc(c.name)}</span></td>
+        <td>${fmtUSD(q.price)}</td><td>${fmtBig(q.volume_24h)}</td>
+        <td>${c.spike.turnover_pct.toFixed(2)}%</td><td><strong>${(c.momentum ?? 50).toFixed(0)}</strong></td></tr>`;
+    }).join('') || '<tr><td colspan="5" class="muted">No high-turnover coins right now.</td></tr>';
+    $('whaleSrc').textContent = 'source: ' + (source === 'coinmarketcap' ? 'CoinMarketCap API' : source === 'coinmarketcap-keyless' ? 'CoinMarketCap keyless' : 'sample data');
+  } catch (e) { console.error('whale', e); }
+}
+
+async function loadCompare() {
+  const symbols = $('cmpSymbols').value.trim();
+  if (!symbols) return;
+  try {
+    const { mode, data, warning, source } = await getJSON('/api/compare?symbols=' + encodeURIComponent(symbols));
+    setMode(mode, warning);
+    $('cmpTbl tbody').innerHTML = data.map((c) => {
+      const q = c.quote.USD;
+      return `<tr><td><span class="sym">${esc(c.symbol)}</span><span class="name">${esc(c.name)}</span></td>
+        <td>${fmtUSD(q.price)}</td><td>${fmtPct(q.percent_change_24h)}</td><td>${fmtPct(q.percent_change_7d)}</td>
+        <td>${fmtBig(q.volume_24h)}</td><td>${c.spike.turnover_pct.toFixed(2)}%</td>
+        <td><strong>${(c.momentum ?? 50).toFixed(0)}</strong></td></tr>`;
+    }).join('') || '<tr><td colspan="7" class="muted">No data for those symbols.</td></tr>';
+    $('cmpSrc').textContent = 'source: ' + (source === 'coinmarketcap' ? 'CoinMarketCap API' : source === 'coinmarketcap-keyless' ? 'CoinMarketCap keyless' : 'sample data');
+  } catch (e) { console.error('compare', e); }
+}
+
+async function loadUsage() {
+  try {
+    const { calls } = await getJSON('/api/usage');
+    const rows = (calls || []).slice(0, 10);
+    $('usageTbl tbody').innerHTML = rows.length ? rows.map((c) =>
+      `<tr><td>${fmtTime(c.time)}</td><td><code>${esc(c.endpoint)}</code></td><td>${esc(c.mode)}</td>
+       <td>${c.httpStatus ?? '—'}</td><td>${c.creditCount ?? '—'}</td><td>${c.ms ?? '—'}</td></tr>`
+    ).join('') : '<tr><td colspan="6" class="muted">No calls yet.</td></tr>';
+  } catch (e) { console.error('usage', e); }
 }
 
 async function loadNewListings() {
@@ -136,6 +203,43 @@ async function loadNewListings() {
         <td>${fmtUSD(q.price)}</td><td>${fmtPct(q.percent_change_24h)}</td><td>${added}</td></tr>`;
     }).join('');
   } catch (e) { console.error('new-listings', e); }
+}
+
+async function loadTrending() {
+  try {
+    const { mode, data, warning } = await getJSON('/api/trending?limit=10');
+    setMode(mode, warning);
+    $('trendingTbl tbody').innerHTML = data.trending.map(moverRow).join('');
+    $('visitedTbl tbody').innerHTML = data.mostVisited.map(moverRow).join('');
+  } catch (e) { console.error('trending', e); }
+}
+
+async function loadWhaleFlows() {
+  try {
+    const { data } = await getJSON('/api/whale-flows');
+    const total = data.totalInflows24h;
+    $('whaleBias').innerHTML = `Aggregate net CEX flow 24h: <strong>${total >= 0 ? '+' : ''}${fmtBig(total)}</strong> — bias: <strong>${data.bias} (${data.biasStrength})</strong> · ${data.bias === 'ACCUMULATION' ? 'whales pulling coins off exchanges' : data.bias === 'DISTRIBUTION' ? 'whales depositing to exchanges (sell pressure)' : 'no clear lean'}`;
+    $('whaleFlowsTbl tbody').innerHTML = data.exchanges.map((c) => `<tr>
+      <td><strong>${esc(c.name)}</strong></td>
+      <td>${c.inflows_24h >= 0 ? '+' : ''}${fmtBig(c.inflows_24h)}</td>
+      <td>${fmtBig(c.currentTvl)}</td>
+      <td>${c.interpretation === 'accumulation' ? '🟢 accumulation' : '🔴 sell-pressure'}</td></tr>`).join('');
+  } catch (e) { console.error('whale-flows', e); }
+}
+
+async function loadSmartMoney() {
+  try {
+    const { data } = await getJSON('/api/smart-money');
+    $('smCount').textContent = `${data.activeCount} active signal${data.activeCount === 1 ? '' : 's'} of ${data.signals.length} shown · updated ${new Date(data.asOf).toLocaleTimeString()}`;
+    $('smTbl tbody').innerHTML = data.signals.map((s) => `<tr>
+      <td><span class="sym">${esc(s.token)}</span><span class="name">${esc(s.chain)}</span></td>
+      <td>${s.direction === 'buy' ? '🟢 BUY' : '🔴 SELL'}</td>
+      <td><strong>${s.smartMoneyCount}</strong></td>
+      <td>${fmtUSD(s.triggerPrice)}</td><td>${fmtUSD(s.currentPrice)}</td>
+      <td>${s.maxGainPct != null ? '+' + s.maxGainPct.toFixed(1) + '%' : '—'}</td>
+      <td>${s.exitRate != null ? s.exitRate + '%' : '—'}</td>
+      <td>${s.status === 'active' ? '● active' : s.status}</td></tr>`).join('');
+  } catch (e) { console.error('smart-money', e); }
 }
 
 async function loadKeyInfo() {
@@ -210,10 +314,10 @@ function addToWatchlist(symbol, threshold) {
 // ---------------------------------------------------------------- CSV export
 function exportCSV() {
   if (!state.screener.length) return;
-  const header = 'rank,symbol,name,price_usd,market_cap_usd,volume_24h_usd,volume_change_24h_pct,turnover_pct,spike_score,change_1h_pct,change_24h_pct,change_7d_pct';
+  const header = 'rank,symbol,name,price_usd,market_cap_usd,volume_24h_usd,volume_change_24h_pct,turnover_pct,spike_score,momentum_score,signal_label,signal_direction,signal_factors,signal_status,flow_level,change_1h_pct,change_24h_pct,change_7d_pct';
   const lines = state.screener.map((c) => {
     const q = c.quote.USD;
-    return [c.cmc_rank, c.symbol, `"${c.name.replace(/"/g, '""')}"`, q.price, q.market_cap, q.volume_24h, q.volume_change_24h, c.spike.turnover_pct, c.spike.score, q.percent_change_1h, q.percent_change_24h, q.percent_change_7d].join(',');
+    return [c.cmc_rank, c.symbol, `"${c.name.replace(/"/g, '""')}"`, q.price, q.market_cap, q.volume_24h, q.volume_change_24h, c.spike.turnover_pct, c.spike.score, c.momentum ?? '', c.signal.label, c.signal.direction, c.signal.factors, c.signal.status, c.flow.level, q.percent_change_1h, q.percent_change_24h, q.percent_change_7d].join(',');
   });
   const blob = new Blob([header + '\n' + lines.join('\n')], { type: 'text/csv' });
   const a = document.createElement('a');
@@ -225,7 +329,7 @@ function exportCSV() {
 
 // ---------------------------------------------------------------- refresh loop
 async function refreshAll() {
-  await Promise.all([loadOverview(), loadMovers(), loadScreener(), loadNewListings(), loadWatchlist()]);
+  await Promise.all([loadOverview(), loadMovers(), loadTrending(), loadWhaleFlows(), loadSmartMoney(), loadScreener(), loadWhale(), loadNewListings(), loadWatchlist(), loadUsage()]);
   $('lastUpdated').textContent = 'Updated ' + new Date().toLocaleTimeString();
   state.countdown = REFRESH_SECONDS;
   $('countdown').textContent = state.countdown;
@@ -247,6 +351,8 @@ $('pauseBtn').addEventListener('click', () => {
 $('applyFilters').addEventListener('click', loadScreener);
 $('fSearch').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadScreener(); });
 $('exportBtn').addEventListener('click', exportCSV);
+$('cmpBtn').addEventListener('click', loadCompare);
+$('cmpSymbols').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadCompare(); });
 $('wlAdd').addEventListener('click', () => addToWatchlist($('wlSymbol').value, parseFloat($('wlThreshold').value) || 2));
 $('wlSymbol').addEventListener('keydown', (e) => { if (e.key === 'Enter') addToWatchlist($('wlSymbol').value, parseFloat($('wlThreshold').value) || 2); });
 $('clearAlerts').addEventListener('click', () => { state.alerts = []; saveAlerts(); renderAlertLog(); });

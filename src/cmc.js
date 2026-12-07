@@ -8,28 +8,83 @@
  * Base URL: https://pro-api.coinmarketcap.com
  * Docs: https://coinmarketcap.com/api/documentation/v1/
  *
+ * THREE DATA MODES (see README):
+ *   LIVE    — CMC_API_KEY is set. Full Pro API, all 10 endpoints.
+ *   KEYLESS — no key. CMC's official keyless public API
+ *             (https://pro-api.coinmarketcap.com/public-api/...) serves REAL
+ *             live data for a subset of endpoints, on a shared anonymous
+ *             quota. Endpoints that require a key fall back to labelled
+ *             sample data (never presented as live).
+ *   DEMO    — per-route fallback when neither live nor keyless can serve a
+ *             route: clearly-labelled sample data from src/demo-data.js.
+ *
+ * Keyless availability was verified live 7 Dec 2026 (see docs/API_PROOF.md
+ * §6 + docs/evidence/): listings/latest and altcoin-season-index return
+ * real data with error_code 0 and no key; global-metrics and fear-and-greed
+ * accept anonymous calls but share a quota that can be exhausted (error
+ * 1022 on a busy egress IP); gainers-losers, listings/new and quotes/latest
+ * require a key (error 1005) and are NOT keyless.
+ *
  * Endpoints used by this app (all GET):
- *   /v1/cryptocurrency/trending/gainers-losers  — top gainers & losers (24h)
- *   /v3/cryptocurrency/listings/latest          — ranked listings (screener source)
- *   /v3/cryptocurrency/quotes/latest            — quotes for watchlist symbols
- *   /v1/cryptocurrency/listings/new             — newly listed cryptocurrencies
- *   /v1/global-metrics/quotes/latest            — total market cap, BTC/ETH dominance
- *   /v3/fear-and-greed/latest                   — Fear & Greed Index (0-100)
- *   /v1/altcoin-season-index/latest             — Altcoin Season Index (0-100)
- *   /v1/key/info                                — plan + credit usage (proof of call)
+ *   /v1/cryptocurrency/trending/gainers-losers  — top gainers & losers (24h) [key only]
+ *   /v3/cryptocurrency/listings/latest          — ranked listings (screener source) [keyless OK]
+ *   /v3/cryptocurrency/quotes/latest            — quotes for watchlist symbols [key only]
+ *   /v1/cryptocurrency/listings/new             — newly listed cryptocurrencies [key only]
+ *   /v1/cryptocurrency/trending/latest          — trending now (most-searched) [key only]
+ *   /v1/cryptocurrency/trending/most-visited    — most-visited coins [key only]
+ *   /v1/global-metrics/quotes/latest            — total market cap, BTC/ETH dominance [keyless OK]
+ *   /v3/fear-and-greed/latest                   — Fear & Greed Index (0-100) [keyless OK]
+ *   /v1/altcoin-season-index/latest             — Altcoin Season Index (0-100) [keyless OK]
+ *   /v1/key/info                                — plan + credit usage (proof of call) [key only]
  */
 
 const CMC_BASE = 'https://pro-api.coinmarketcap.com';
+const CMC_KEYLESS_BASE = 'https://pro-api.coinmarketcap.com/public-api';
 
 const API_KEY = process.env.CMC_API_KEY || '';
+// Set CMC_KEYLESS=off to disable the keyless tier (demo-only without a key).
+const KEYLESS_ENABLED = (process.env.CMC_KEYLESS || 'on').toLowerCase() !== 'off';
 
 function hasKey() {
   return Boolean(API_KEY);
 }
 
+function mode() {
+  if (hasKey()) return 'live';
+  return KEYLESS_ENABLED ? 'keyless' : 'demo';
+}
+
+// ---------------------------------------------------------------------------
+// Live call log — every CMC request this process makes, newest last.
+// Exposed via GET /api/usage (no secrets: the key is never logged).
+// ---------------------------------------------------------------------------
+const callLog = []; // { time, endpoint, mode, httpStatus, creditCount, ms, error? }
+const CALL_LOG_MAX = 50;
+
+function logCall(entry) {
+  callLog.push({ time: new Date().toISOString(), ...entry });
+  if (callLog.length > CALL_LOG_MAX) callLog.splice(0, callLog.length - CALL_LOG_MAX);
+}
+
+function getCallLog() {
+  return [...callLog].reverse(); // newest first
+}
+
+function cmcError(json, res) {
+  const st = (json && json.status) || {};
+  const code = st.error_code || res.status;
+  const msg = st.error_message
+    ? `CMC error ${code}: ${st.error_message}`
+    : `CMC request failed (error_code ${code}, HTTP ${res.status})`;
+  const err = new Error(msg);
+  err.code = code;
+  err.httpStatus = res.status;
+  return err;
+}
+
 /**
- * Raw CMC call. Returns the parsed JSON exactly as CMC returns it
- * (status + data envelope). Throws on non-2xx so callers can fall back
+ * Raw CMC call with a key. Returns the parsed JSON exactly as CMC returns
+ * it (status + data envelope). Throws on non-2xx so callers can fall back
  * to demo data and surface the real error message.
  */
 async function cmcGet(path, params = {}) {
@@ -42,6 +97,7 @@ async function cmcGet(path, params = {}) {
   for (const [k, v] of Object.entries(params)) {
     if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, String(v));
   }
+  const started = Date.now();
   const res = await fetch(url.toString(), {
     method: 'GET',
     headers: {
@@ -51,15 +107,53 @@ async function cmcGet(path, params = {}) {
     signal: AbortSignal.timeout(15000),
   });
   const json = await res.json().catch(() => null);
-  if (!res.ok || !json) {
-    const msg =
-      (json && json.status && json.status.error_message) ||
-      `CMC request failed with HTTP ${res.status}`;
-    const err = new Error(msg);
-    err.code = (json && json.status && json.status.error_code) || res.status;
-    err.httpStatus = res.status;
+  logCall({
+    endpoint: path,
+    mode: 'live',
+    httpStatus: res.status,
+    creditCount: json?.status?.credit_count ?? null,
+    ms: Date.now() - started,
+    error: !res.ok || !json || (json.status && json.status.error_code)
+      ? (json?.status?.error_message || `HTTP ${res.status}`)
+      : undefined,
+  });
+  if (!res.ok || !json || (json.status && json.status.error_code)) throw cmcError(json, res);
+  return json;
+}
+
+/**
+ * Raw CMC call WITHOUT a key, via the official keyless public API.
+ * Same response envelope as the Pro API. Throws on any CMC error
+ * (e.g. 1022 anonymous quota exhausted) so callers fall back to demo data.
+ */
+async function cmcGetKeyless(path, params = {}) {
+  if (!KEYLESS_ENABLED) {
+    const err = new Error('Keyless mode disabled (CMC_KEYLESS=off)');
+    err.code = 'KEYLESS_OFF';
     throw err;
   }
+  const url = new URL(CMC_KEYLESS_BASE + path);
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, String(v));
+  }
+  const started = Date.now();
+  const res = await fetch(url.toString(), {
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+    signal: AbortSignal.timeout(15000),
+  });
+  const json = await res.json().catch(() => null);
+  logCall({
+    endpoint: path,
+    mode: 'keyless',
+    httpStatus: res.status,
+    creditCount: json?.status?.credit_count ?? null,
+    ms: Date.now() - started,
+    error: !res.ok || !json || (json.status && json.status.error_code)
+      ? (json?.status?.error_message || `HTTP ${res.status}`)
+      : undefined,
+  });
+  if (!res.ok || !json || (json.status && json.status.error_code)) throw cmcError(json, res);
   return json;
 }
 
@@ -74,76 +168,118 @@ const cache = new Map(); // key -> { expiresAt, value }
 function cached(key, ttlMs, fn) {
   const hit = cache.get(key);
   if (hit && hit.expiresAt > Date.now()) return Promise.resolve(hit.value);
-  return fn().then((value) => {
-    cache.set(key, { expiresAt: Date.now() + ttlMs, value });
-    return value;
-  });
+  // Promise.resolve().then(fn): a synchronous throw inside fn becomes a
+  // rejection (not a sync throw), so callers can uniformly .catch() it.
+  return Promise.resolve()
+    .then(fn)
+    .then((value) => {
+      cache.set(key, { expiresAt: Date.now() + ttlMs, value });
+      return value;
+    });
 }
 
 const TTL_FAST = 15 * 1000; // listings / movers / quotes
 const TTL_SLOW = 15 * 60 * 1000; // fear & greed / altcoin season
 const TTL_MED = 60 * 1000; // global metrics
 
+/**
+ * Pick the transport for one endpoint: keyed call when a key exists,
+ * keyless call when the endpoint supports it, otherwise throw NO_KEYLESS
+ * (the route falls back to labelled sample data).
+ */
+function transport(path, params, keylessOk) {
+  if (hasKey()) return cmcGet(path, params);
+  if (keylessOk) return cmcGetKeyless(path, params);
+  const err = new Error(`CMC endpoint ${path} requires an API key (not available keyless)`);
+  err.code = 'NO_KEYLESS';
+  throw err;
+}
+
 function getGainersLosers(limit = 10) {
   return cached(`movers:${limit}`, TTL_FAST, () =>
-    cmcGet('/v1/cryptocurrency/trending/gainers-losers', {
+    transport('/v1/cryptocurrency/trending/gainers-losers', {
       start: 1,
       limit,
       sort_dir: 'desc',
-    })
+    }, false)
   );
 }
 
 function getListings(limit = 100, sort = 'market_cap') {
   return cached(`listings:${limit}:${sort}`, TTL_FAST, () =>
-    cmcGet('/v3/cryptocurrency/listings/latest', {
+    transport('/v3/cryptocurrency/listings/latest', {
       start: 1,
       limit,
       sort,
       sort_dir: 'desc',
       convert: 'USD',
-    })
+    }, true)
   );
 }
 
 function getQuotes(symbols) {
   const key = symbols.slice().sort().join(',');
   return cached(`quotes:${key}`, TTL_FAST, () =>
-    cmcGet('/v3/cryptocurrency/quotes/latest', { symbol: key, convert: 'USD' })
+    transport('/v3/cryptocurrency/quotes/latest', { symbol: key, convert: 'USD' }, false)
   );
 }
 
 function getNewListings(limit = 20) {
   return cached(`new:${limit}`, TTL_FAST, () =>
-    cmcGet('/v1/cryptocurrency/listings/new', { start: 1, limit, sort_dir: 'desc' })
+    transport('/v1/cryptocurrency/listings/new', { start: 1, limit, sort_dir: 'desc' }, false)
+  );
+}
+
+/**
+ * Trending now (crypto-market-rank technique: a second, attention-based
+ * rank board next to the price-based movers board). Same coin shape as
+ * listings/latest, so the UI reuses the mover row renderer.
+ * Key-only until verified keyless (see note above).
+ */
+function getTrending(limit = 10) {
+  return cached(`trending:${limit}`, TTL_MED, () =>
+    transport('/v1/cryptocurrency/trending/latest', { start: 1, limit, sort_dir: 'desc' }, false)
+  );
+}
+
+function getMostVisited(limit = 10) {
+  return cached(`mostvisited:${limit}`, TTL_MED, () =>
+    transport('/v1/cryptocurrency/trending/most-visited', { start: 1, limit }, false)
   );
 }
 
 function getGlobalMetrics() {
   return cached('global', TTL_MED, () =>
-    cmcGet('/v1/global-metrics/quotes/latest', { convert: 'USD' })
+    transport('/v1/global-metrics/quotes/latest', { convert: 'USD' }, true)
   );
 }
 
 function getFearGreed() {
-  return cached('feargreed', TTL_SLOW, () => cmcGet('/v3/fear-and-greed/latest'));
+  return cached('feargreed', TTL_SLOW, () => transport('/v3/fear-and-greed/latest', {}, true));
 }
 
 function getAltcoinSeason() {
-  return cached('altseason', TTL_SLOW, () => cmcGet('/v1/altcoin-season-index/latest'));
+  return cached('altseason', TTL_SLOW, () =>
+    transport('/v1/altcoin-season-index/latest', {}, true)
+  );
 }
 
 function getKeyInfo() {
-  return cached('keyinfo', TTL_MED, () => cmcGet('/v1/key/info'));
+  return cached('keyinfo', TTL_MED, () => transport('/v1/key/info', {}, false));
 }
 
 module.exports = {
   hasKey,
+  mode,
   cmcGet,
+  cmcGetKeyless,
+  getCallLog,
   getGainersLosers,
   getListings,
   getQuotes,
   getNewListings,
+  getTrending,
+  getMostVisited,
   getGlobalMetrics,
   getFearGreed,
   getAltcoinSeason,

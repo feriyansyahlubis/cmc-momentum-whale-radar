@@ -21,7 +21,46 @@ const res = await fetch('https://pro-api.coinmarketcap.com/v3/cryptocurrency/lis
 const json = await res.json(); // { status: {...}, data: [...] }
 ```
 
-The same pattern is used for all 8 endpoints (see README § "Endpoints used").
+The same pattern is used for all 10 endpoints (see README § "Endpoints used").
+
+### `GET /v1/cryptocurrency/trending/latest` + `GET /v1/cryptocurrency/trending/most-visited` (Trending Now / Most Visited)
+
+Same `data[]` item shape as listings/latest (id, name, symbol, cmc_rank,
+quote.USD). Both are **key-only** — in keyless/demo mode the route falls
+back to labelled sample data. Verify the live `credit_count` via
+`/api/usage` with a real key; do not take the number below as measured.
+
+```json
+{
+  "status": { "timestamp": "...", "error_code": 0, "credit_count": 1 },
+  "data": [
+    { "id": 29210, "name": "Aster", "symbol": "ASTER", "cmc_rank": 20, "quote": { "USD": { "...": "..." } } }
+  ]
+}
+```
+
+### Public feeds (no key) — Whale Flows + Smart Money
+
+**DeFiLlama `GET https://api.llama.fi/cexs`** — verified live 7 Dec 2026
+(no key). Response shape (trimmed): a top-level `cexs` array, one entry
+per exchange.
+
+```json
+{
+  "cexs": [
+    { "name": "Binance", "inflows_24h": -14471095294, "currentTvl": 81464553092, "spotVolume": 9035870921 }
+  ]
+}
+```
+
+The module (`src/whale.js`) sums `inflows_24h` across all exchanges for
+the aggregate bias and keeps the top 8 by |inflow|.
+
+**Binance Web3 public smart-money feed** — verified live 7 Dec 2026
+(no key). POST to
+`https://web3.binance.com/bapi/defi/v1/public/wallet-direct/buw/wallet/web/signal/smart-money/ai`
+returns signal rows (token, chain, direction, smartMoneyCount, trigger
+price, exitRate). At the check, 14 signals were returned, 0 active.
 
 ## 2. Real response shapes (from CMC documentation)
 
@@ -190,8 +229,51 @@ Startup tier (450,000/month). Fear & Greed / Altcoin Season are cached for
 
 ## 5. Demo mode
 
-Without `CMC_API_KEY`, the same routes return `src/demo-data.js` — sample
-values in the exact CMC response shape, always labelled `mode: "demo"` in
-the JSON and with a visible DEMO banner in the UI. No real CMC response is
-ever fabricated or presented as live: the demo data is explicitly marked
-everywhere it appears.
+Without `CMC_API_KEY`, the app first tries the **keyless public API** (see §6).
+Only when a call cannot be served keyless (key-only endpoint, or anonymous
+quota exhausted) do the same routes return `src/demo-data.js` — sample values
+in the exact CMC response shape, always labelled `mode: "demo"` in the JSON
+and with a visible DEMO banner in the UI. No real CMC response is ever
+fabricated or presented as live: the demo data is explicitly marked everywhere
+it appears. Set `CMC_KEYLESS=off` to skip keyless entirely (demo-only mode).
+
+## 6. Keyless mode — real CMC data with no key (verified 7 Dec 2026)
+
+CMC's official keyless public API lives under the same host with a
+`/public-api` prefix and needs **no key, no signup**:
+
+```bash
+curl -s "https://pro-api.coinmarketcap.com/public-api/v1/cryptocurrency/listings/latest?start=1&limit=3&convert=USD"
+curl -s "https://pro-api.coinmarketcap.com/public-api/v1/altcoin-season-index/latest"
+```
+
+Recorded verbatim responses are in `docs/evidence/` (fetched 7 Dec 2026,
+no key involved):
+
+- `altcoin-season-keyless-2026-12-07.json` — `error_code: 0`,
+  `altcoin_index: 64`, snapshot `2026-12-06T21:45:21Z`.
+- `listings-keyless-2026-12-07.json` — `error_code: 0`, `credit_count: 1`,
+  `total_count: 7756`; first row BTC at **$46,543.11**,
+  `last_updated: 2026-12-06T21:53:42Z`.
+
+Endpoint-by-endpoint keyless results, tested from this machine on 7 Dec 2026:
+
+| Endpoint | Keyless result |
+|---|---|
+| `/v3/cryptocurrency/listings/latest` | ✅ Real data, `error_code: 0` |
+| `/v1/altcoin-season-index/latest` | ✅ Real data, `error_code: 0` |
+| `/v1/global-metrics/quotes/latest` | ⚠️ Accepts anonymous calls, but the shared quota was exhausted at test time (`error_code: 1022`) — works when quota is available; falls back to labelled sample data otherwise |
+| `/v3/fear-and-greed/latest` | ⚠️ Same as global-metrics (1022 at test time) |
+| `/v1/cryptocurrency/trending/gainers-losers` | ❌ Key required (`error_code: 1005`) |
+| `/v1/cryptocurrency/listings/new` | ❌ Key required (`error_code: 1005`) |
+| `/v3/cryptocurrency/quotes/latest` | ❌ Key required (`error_code: 1005`) |
+| `/v1/key/info` | ❌ Key required (`error_code: 1001`) |
+
+The quota behaviour is per-egress-IP and flaky: `listings/latest` returned
+1022 in one probe and real data minutes later from the same machine. That is
+why the server treats every route independently — a 1022 on one endpoint
+never takes down the others, and the UI labels each panel with its own source
+(`coinmarketcap` / `coinmarketcap-keyless` / `sample`). The live call log
+(`GET /api/usage`, also shown in the API Proof panel) records every attempt
+with its HTTP status and CMC error, so a judge can see exactly what was live
+and what fell back.
