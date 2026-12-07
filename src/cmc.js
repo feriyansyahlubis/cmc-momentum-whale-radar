@@ -72,7 +72,10 @@ function getCallLog() {
 
 function cmcError(json, res) {
   const st = (json && json.status) || {};
-  const code = st.error_code || res.status;
+  // CMC v3 endpoints return error_code as the STRING '0' on success
+  // (v1 returns the number 0). Number() normalises both; a real error
+  // code (e.g. 1006, 1022) survives, 0/'0'/missing falls back to HTTP.
+  const code = Number(st.error_code) || res.status;
   const msg = st.error_message
     ? `CMC error ${code}: ${st.error_message}`
     : `CMC request failed (error_code ${code}, HTTP ${res.status})`;
@@ -80,6 +83,36 @@ function cmcError(json, res) {
   err.code = code;
   err.httpStatus = res.status;
   return err;
+}
+
+// True only when CMC reports a real error. The v3 endpoints return
+// error_code as the string '0' on success, which is truthy in JS —
+// a bare truthiness check throws on every successful v3 response.
+function statusHasError(json) {
+  const code = json && json.status ? json.status.error_code : undefined;
+  return code !== undefined && code !== null && code !== '' && Number(code) !== 0;
+}
+
+// CMC v3 endpoints return `quote` as an ARRAY of per-currency objects
+// ([{symbol:'USD', price, ...}]) while v1 returns {USD: {...}}.
+// The whole dashboard reads c.quote.USD, so normalise once, here,
+// for every v3 response (listings + quotes), keyed or listed alike.
+function normalizeV3(json) {
+  const data = json && json.data;
+  const items = Array.isArray(data)
+    ? data
+    : data && typeof data === 'object'
+      ? Object.values(data)
+      : [];
+  for (const item of items) {
+    if (item && Array.isArray(item.quote)) {
+      const bySymbol = {};
+      for (const q of item.quote) {
+        if (q && q.symbol) bySymbol[q.symbol] = q;
+      }
+      item.quote = bySymbol;
+    }
+  }
 }
 
 /**
@@ -107,17 +140,18 @@ async function cmcGet(path, params = {}) {
     signal: AbortSignal.timeout(15000),
   });
   const json = await res.json().catch(() => null);
+  if (json) normalizeV3(json);
   logCall({
     endpoint: path,
     mode: 'live',
     httpStatus: res.status,
     creditCount: json?.status?.credit_count ?? null,
     ms: Date.now() - started,
-    error: !res.ok || !json || (json.status && json.status.error_code)
+    error: !res.ok || !json || statusHasError(json)
       ? (json?.status?.error_message || `HTTP ${res.status}`)
       : undefined,
   });
-  if (!res.ok || !json || (json.status && json.status.error_code)) throw cmcError(json, res);
+  if (!res.ok || !json || statusHasError(json)) throw cmcError(json, res);
   return json;
 }
 
@@ -143,17 +177,18 @@ async function cmcGetKeyless(path, params = {}) {
     signal: AbortSignal.timeout(15000),
   });
   const json = await res.json().catch(() => null);
+  if (json) normalizeV3(json);
   logCall({
     endpoint: path,
     mode: 'keyless',
     httpStatus: res.status,
     creditCount: json?.status?.credit_count ?? null,
     ms: Date.now() - started,
-    error: !res.ok || !json || (json.status && json.status.error_code)
+    error: !res.ok || !json || statusHasError(json)
       ? (json?.status?.error_message || `HTTP ${res.status}`)
       : undefined,
   });
-  if (!res.ok || !json || (json.status && json.status.error_code)) throw cmcError(json, res);
+  if (!res.ok || !json || statusHasError(json)) throw cmcError(json, res);
   return json;
 }
 
